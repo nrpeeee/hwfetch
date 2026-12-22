@@ -2,6 +2,7 @@
 
 use super::*;
 use serde::de::DeserializeOwned;
+use wmi_worker::WMI_ROOT_NAMESPACE;
 
 // ---- short names for the section ids used throughout this file ----
 const SYS: SectionId = SectionId::System;
@@ -20,7 +21,6 @@ const MIN_RATED_GHZ: f32 = 1.0;
 const DEFAULT_SYSTEM_DRIVE: &str = "C:";
 const DEFAULT_SUBTITLE: &str = "Windows PC";
 const TPM_NAMESPACE: &str = r"ROOT\CIMV2\Security\MicrosoftTpm";
-const WMI_ROOT_NAMESPACE: &str = r"root\WMI";
 const SECURE_BOOT_KEY: &str = r"SYSTEM\CurrentControlSet\Control\SecureBoot\State";
 /// Label of the firmware serial number row. It is shown on screen but kept out of every copy and
 /// saved report (see `ui_glue::is_private_row`), since those get pasted into public bug threads.
@@ -43,9 +43,6 @@ pub struct StaticInfo {
     pub sections: Vec<Arc<InfoSection>>,
     /// Manufacturer strings (system + board), used to enable vendor-specific readers.
     pub vendor_hint: String,
-    pub disk_used_gb: f64,
-    pub disk_total_gb: f64,
-    pub disk_used_pct: u8,
     pub rated_ghz: f32,
     pub hostname: String,
     pub subtitle: String,
@@ -97,9 +94,6 @@ struct Facts {
     hypervisor: Option<bool>,
     virt_firmware: Option<bool>,
     rated_ghz: f32,
-    disk_used_gb: f64,
-    disk_total_gb: f64,
-    disk_used_pct: u8,
     disks: Vec<(String, f64)>,
     disk_indices: Vec<u32>,
     is_portable: bool,
@@ -117,14 +111,35 @@ impl Facts {
             hypervisor: None,
             virt_firmware: None,
             rated_ghz: DEFAULT_RATED_GHZ,
-            disk_used_gb: 0.0,
-            disk_total_gb: 1.0,
-            disk_used_pct: 0,
             disks: Vec::new(),
             disk_indices: Vec::new(),
             is_portable: false,
             os: OsInfo::default(),
             spec: SpecSummary::default(),
+        }
+    }
+}
+
+/// The CPU name without a WMI round trip.
+pub(crate) fn registry_cpu_name() -> String {
+    RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0")
+        .and_then(|k| k.get_value("ProcessorNameString"))
+        .unwrap_or_default()
+}
+
+impl StaticInfo {
+    /// What is known before (or without) the WMI inventory.
+    pub(crate) fn placeholder() -> Self {
+        let facts = Facts::new();
+        StaticInfo {
+            sections: TelemetrySnapshot::default().sections,
+            subtitle: String::new(),
+            spec: Arc::new(SpecSummary {
+                cpu_name: clean_str(Some(registry_cpu_name())).unwrap_or_default(),
+                ..Default::default()
+            }),
+            ..finish(Report::default(), facts)
         }
     }
 }
@@ -142,7 +157,7 @@ pub fn collect_static_sections() -> StaticInfo {
         read_memory(&cim, &mut report, &mut facts);
         read_physical_disks(&cim, &mut report, &mut facts);
     }
-    read_system_drive(&mut report, &mut facts);
+    read_system_drive(&mut report);
     read_windows(&mut report, &mut facts);
     read_firmware(&mut report, &mut facts);
     read_wmi_root(&mut report, &facts.vendor_hint);
@@ -153,9 +168,6 @@ fn finish(report: Report, facts: Facts) -> StaticInfo {
     StaticInfo {
         sections: report.into_sections(),
         vendor_hint: facts.vendor_hint,
-        disk_used_gb: facts.disk_used_gb,
-        disk_total_gb: facts.disk_total_gb,
-        disk_used_pct: facts.disk_used_pct,
         rated_ghz: facts.rated_ghz,
         hostname: facts.hostname,
         subtitle: facts
@@ -476,16 +488,13 @@ fn read_physical_disks(cim: &WMIConnection, report: &mut Report, facts: &mut Fac
 
 /// Usage of the Windows drive only. `Win32_LogicalDisk` would query every drive letter, and an
 /// unreachable network drive can hold that up for a long time.
-fn read_system_drive(report: &mut Report, facts: &mut Facts) {
+fn read_system_drive(report: &mut Report) {
     let drive = system_drive();
-    let Some((used_gb, total_gb, used_pct)) =
+    let Some((used_gb, total_gb, _)) =
         disk_space(&format!("{drive}\\")).and_then(|(size, free)| drive_usage(size, free))
     else {
         return;
     };
-    facts.disk_used_gb = used_gb;
-    facts.disk_total_gb = total_gb;
-    facts.disk_used_pct = used_pct;
     report.push(
         DISK,
         &system_drive_row_label(&drive),

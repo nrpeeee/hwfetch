@@ -1,5 +1,5 @@
 use crate::pawnio::{NamedMutexGuard, PawnErr, PawnModule, open_pawn_module};
-use crate::vendor::{VendorReading, VendorSensor, VendorSensorSource};
+use crate::vendor::{VendorReading, VendorSensor};
 use hwfetch_core::decode::{dell_fan_calls_are_safe, dell_fan_multiplier, plausible_die};
 use winreg::RegKey;
 use winreg::enums::HKEY_LOCAL_MACHINE;
@@ -169,9 +169,9 @@ impl DellSmm {
     }
 }
 
-impl VendorSensorSource for DellSmm {
-    fn read_sensors(&self) -> Result<Vec<VendorReading>, String> {
-        let r = self.read().map_err(|e| e.reason())?;
+impl DellSmm {
+    pub(crate) fn read_sensors(&self) -> Result<Vec<VendorReading>, PawnErr> {
+        let r = self.read()?;
         let readings: Vec<VendorReading> = [
             (VendorSensor::CpuTemp, r.cpu_temp),
             (VendorSensor::GpuTemp, r.gpu_temp),
@@ -182,7 +182,7 @@ impl VendorSensorSource for DellSmm {
         .filter_map(|(sensor, value)| value.map(|value| VendorReading { sensor, value }))
         .collect();
         if readings.is_empty() {
-            Err("no plausible readings returned".into())
+            Err(PawnErr::Failed("no plausible readings returned".into()))
         } else {
             Ok(readings)
         }

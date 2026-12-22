@@ -144,6 +144,12 @@ pub(crate) struct SuperIoReading {
     pub(crate) fans: Vec<SioFan>,
 }
 
+impl SuperIoReading {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.temps.is_empty() && self.fans.is_empty()
+    }
+}
+
 pub(crate) struct SuperIo {
     module: PawnModule,
     devices: Vec<SioDevice>,
@@ -442,8 +448,9 @@ impl SuperIo {
         ok
     }
 
-    /// Reads the detected chips. An error when the bus lock is not available this tick or no chip
-    /// answers (the caller keeps its previous values for a while). A chip on another slot than the first is read every
+    /// Reads the detected chips. An error when the bus lock is not available this tick. An empty
+    /// reading from a chip that worked before means it no longer answers: after sleep the firmware
+    /// can lock its I/O space again, and every register then reads as 0xFF. A chip on another slot than the first is read every
     /// `SECONDARY_CHIP_EVERY_POLLS` polls and its last values reused in between.
     pub(crate) fn read(&mut self) -> Result<SuperIoReading, PawnErr> {
         let _bus = NamedMutexGuard::isa_bus()?;
@@ -475,11 +482,6 @@ impl SuperIo {
         for r in &self.last {
             out.temps.extend(r.temps.iter().cloned());
             out.fans.extend(r.fans.iter().cloned());
-        }
-        // A working chip always reports at least one temperature. After sleep the firmware can lock
-        // the chip's I/O space again, and every register then reads as 0xFF.
-        if out.temps.is_empty() && out.fans.is_empty() {
-            return Err(PawnErr::Failed("no readings".into()));
         }
         Ok(out)
     }

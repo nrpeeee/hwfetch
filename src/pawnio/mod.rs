@@ -65,13 +65,6 @@ impl PawnErr {
             PawnErr::Failed(e) => e.clone(),
         }
     }
-
-    /// Whether trying again later can succeed without restarting the app. A missing driver or
-    /// module can be installed while the app runs (the status chip offers both); the CPU does not
-    /// change, and a process does not become elevated, so those two are not retried.
-    pub(crate) fn is_retryable(&self) -> bool {
-        !matches!(self, PawnErr::Unsupported | PawnErr::NeedAdmin)
-    }
 }
 
 pub(crate) fn is_elevated() -> bool {

@@ -17,10 +17,13 @@ mod app; // window wiring and the polling loop
 mod collector; // background sampling pipeline
 mod format; // number / temperature formatting
 mod model; // TelemetrySnapshot and friends
+mod polled; // generic poll / retry / hold logic for sensor sources
 mod sensors; // Sensors-tab rows and hero tiles
+mod sources; // the PawnIO readers as polled sources
 mod titlebar; // native title bar colors (DWM)
 mod ui_glue; // helpers that turn snapshots into Slint models
-mod view; // dashboard card bindings
+mod view;
+mod wmi_worker; // the WMI thread: inventory, Acer, ACPI zones, battery // dashboard card bindings
 
 // Pure decoders and thresholds live in the `hwfetch-core` crate (tested on any platform).
 use hwfetch_core::{decode, thresholds};
@@ -36,7 +39,7 @@ use ui_glue::*;
 use vendor::*;
 use wmi_types::*;
 
-use collector::{CollectorHandle, spawn_collector};
+use collector::{CollectorHandle, Pace, spawn_collector};
 use sensors::build_sensor_section;
 use serde::Deserialize;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, VecModel};

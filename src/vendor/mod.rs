@@ -53,9 +53,3 @@ pub(crate) fn vendor_value(readings: &[VendorReading], sensor: VendorSensor) -> 
         .find(|r| r.sensor == sensor)
         .map(|r| r.value)
 }
-
-/// An OEM reader (Acer WMI, Dell SMM, ...) that yields plausible readings or a reason why not.
-/// The collector polls and caches sources through this trait, so adding a vendor means one impl.
-pub(crate) trait VendorSensorSource {
-    fn read_sensors(&self) -> Result<Vec<VendorReading>, String>;
-}

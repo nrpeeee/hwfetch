@@ -57,6 +57,16 @@ pub(crate) struct CpuDirectReading {
     pub(crate) vid: Option<f64>,
 }
 
+impl CpuDirectReading {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pkg_temp.is_none()
+            && self.core_max.is_none()
+            && self.core_avg.is_none()
+            && self.power_w.is_none()
+            && self.vid.is_none()
+    }
+}
+
 pub(crate) struct CpuDirect {
     module: PawnModule,
     kind: CpuKind,

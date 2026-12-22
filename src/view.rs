@@ -34,7 +34,7 @@ pub fn apply(ui: &AppWindow, st: &mut UiState) {
     if shell.get_view() == ActiveView::Details {
         apply_details(st);
     }
-    apply_brand(ui, &st.snap);
+    apply_brand(ui, st);
     apply_memory(ui, st);
     apply_board(ui, st);
     apply_cpu(ui, st);
@@ -89,9 +89,10 @@ fn sensor_status_text(snap: &TelemetrySnapshot, any_live: bool) -> String {
     }
 }
 
-fn apply_brand(ui: &AppWindow, snap: &TelemetrySnapshot) {
+fn apply_brand(ui: &AppWindow, st: &UiState) {
+    let snap = &st.snap;
     let (top, main) = brand_of(&snap.spec.cpu_name, &snap.hostname);
-    let any_live = has_live_sensor(&snap.live);
+    let any_live = !st.stalled && has_live_sensor(&snap.live);
     // One struct for the whole brand card + status chip (was 8 separate window properties).
     ui.global::<BrandState>().set_info(BrandS {
         hostname: snap.hostname.as_str().into(),
@@ -99,9 +100,18 @@ fn apply_brand(ui: &AppWindow, snap: &TelemetrySnapshot) {
         size: brand_font_size(&main),
         top: top.into(),
         main: main.into(),
-        status: sensor_status_text(snap, any_live).into(),
+        status: if st.stalled {
+            "sensors stalled".into()
+        } else {
+            sensor_status_text(snap, any_live).into()
+        },
         ok: any_live,
-        action: snap.cpu_sensor.action as i32,
+        // No fix to offer when the collector itself does not answer.
+        action: if st.stalled {
+            0
+        } else {
+            snap.cpu_sensor.action as i32
+        },
     });
 }
 

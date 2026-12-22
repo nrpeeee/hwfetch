@@ -459,15 +459,6 @@ pub(crate) fn local_short_date(year: u16, month: u16, day: u16) -> Option<String
     Some(String::from_utf16_lossy(&buf[..len - 1]))
 }
 
-pub(crate) fn friendly_wmi_err(e: &str) -> String {
-    let l = e.to_lowercase();
-    if l.contains("80041003") || l.contains("access denied") {
-        "Needs administrator rights (run as admin)".to_string()
-    } else {
-        e.to_string()
-    }
-}
-
 // ---------- system extras: uptime, power status, displays ----------
 
 /// Seconds since boot.

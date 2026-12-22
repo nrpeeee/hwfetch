@@ -1,8 +1,10 @@
 use crate::model::SensorKind;
-use crate::vendor::{VendorReading, VendorSensor, VendorSensorSource};
+use crate::vendor::{VendorReading, VendorSensor};
+use crate::wmi_worker::{WMI_ROOT_NAMESPACE, WmiFailure};
 use hwfetch_core::decode::plausible_die;
 use serde::{Deserialize, Serialize};
-use wmi::{WMIConnection, WMIError};
+use std::cell::Cell;
+use wmi::WMIConnection;
 
 #[derive(Deserialize)]
 #[serde(rename = "AcerGamingFunction")]
@@ -54,72 +56,77 @@ pub(crate) fn variant_u64(v: &wmi::Variant) -> Option<u64> {
 }
 
 pub(crate) struct AcerGaming {
-    pub(crate) con: WMIConnection,
-    pub(crate) path: String,
+    con: WMIConnection,
+    path: String,
+    /// How this firmware's method takes its argument, once a call has worked.
+    argument: Cell<Option<ArgumentType>>,
 }
 
-/// `WBEM_E_NOT_FOUND` / `WBEM_E_INVALID_CLASS`: the queried class does not exist.
-const WBEM_E_NOT_FOUND: i32 = 0x8004_1002_u32 as i32;
-const WBEM_E_INVALID_CLASS: i32 = 0x8004_1010_u32 as i32;
-
-fn is_missing_class(e: &WMIError) -> bool {
-    matches!(
-        e,
-        WMIError::HResultError {
-            hres: WBEM_E_NOT_FOUND | WBEM_E_INVALID_CLASS
-        }
-    )
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArgumentType {
+    Number,
+    Text,
 }
 
 impl AcerGaming {
-    /// `Ok(None)` on a machine without the Acer gaming WMI class, or where root\WMI cannot be
-    /// opened at all (which says nothing about Acer); `Err` when the class exists but cannot be
-    /// used. The query returns immediately, so a missing class is normally reported by the first
-    /// result and not by `exec_query`.
-    pub(crate) fn new() -> Result<Option<Self>, String> {
-        let Ok(con) = WMIConnection::with_namespace_path(r"root\WMI") else {
-            return Ok(None);
-        };
-        let Ok(mut it) = con.exec_query("SELECT * FROM AcerGamingFunction") else {
-            return Ok(None);
-        };
-        let Some(first) = it.next() else {
-            return Ok(None);
-        };
-        let path = match first {
-            Err(e) if is_missing_class(&e) => return Ok(None),
-            first => first
-                .and_then(|obj| obj.path())
-                .map_err(|e| e.to_string())?,
-        };
-        Ok(Some(Self { con, path }))
+    /// A missing-class error on a machine without the Acer gaming WMI class, or where root\WMI
+    /// cannot be opened at all (which says nothing about Acer); any other error when the class
+    /// exists but cannot be used. The query returns immediately, so a missing class is normally
+    /// reported by the first result and not by `exec_query`.
+    pub(crate) fn new() -> Result<Self, WmiFailure> {
+        let absent = |_| WmiFailure::missing_class();
+        let con = WMIConnection::with_namespace_path(WMI_ROOT_NAMESPACE).map_err(absent)?;
+        let first = con
+            .exec_query("SELECT * FROM AcerGamingFunction")
+            .map_err(absent)?
+            .next()
+            .ok_or_else(WmiFailure::missing_class)?;
+        let path = first.and_then(|obj| obj.path())?;
+        Ok(Self {
+            con,
+            path,
+            argument: Cell::new(None),
+        })
     }
 
-    pub(crate) fn raw(&self, id: u32) -> Result<u64, String> {
-        let first = self
-            .con
-            .exec_instance_method::<AcerGamingFunction, AcerOut>(
+    fn call(&self, id: u32, argument: ArgumentType) -> Result<u64, WmiFailure> {
+        const METHOD: &str = "GetGamingSysInfo";
+        let out: AcerOut = match argument {
+            ArgumentType::Number => self.con.exec_instance_method::<AcerGamingFunction, _>(
                 &self.path,
-                "GetGamingSysInfo",
+                METHOD,
                 AcerIn { gm_input: id },
-            );
-        let out = match first {
-            Ok(o) => o,
-            Err(e1) => self
-                .con
-                .exec_instance_method::<AcerGamingFunction, AcerOut>(
-                    &self.path,
-                    "GetGamingSysInfo",
-                    AcerInStr {
-                        gm_input: id.to_string(),
-                    },
-                )
-                .map_err(|e2| format!("{e1}; string fallback failed: {e2}"))?,
+            )?,
+            ArgumentType::Text => self.con.exec_instance_method::<AcerGamingFunction, _>(
+                &self.path,
+                METHOD,
+                AcerInStr {
+                    gm_input: id.to_string(),
+                },
+            )?,
         };
-        variant_u64(&out.gm_output).ok_or_else(|| "unexpected output type".to_string())
+        variant_u64(&out.gm_output).ok_or_else(|| WmiFailure::other("unexpected output type"))
     }
 
-    pub(crate) fn read_all(&self) -> Result<Vec<VendorReading>, String> {
+    /// Calls the method with the argument type that worked before, or finds out which one does.
+    fn raw(&self, id: u32) -> Result<u64, WmiFailure> {
+        if let Some(argument) = self.argument.get() {
+            return self.call(id, argument);
+        }
+        let mut result = self.call(id, ArgumentType::Number);
+        let mut argument = ArgumentType::Number;
+        // Without the rights for the call, another argument type does not help.
+        if result.as_ref().is_err_and(|e| !e.is_access_denied()) {
+            argument = ArgumentType::Text;
+            result = self.call(id, argument);
+        }
+        if result.is_ok() {
+            self.argument.set(Some(argument));
+        }
+        result
+    }
+
+    pub(crate) fn read_all(&self) -> Result<Vec<VendorReading>, WmiFailure> {
         let cmds = [
             (VendorSensor::CpuTemp, 0x0101u32),
             (VendorSensor::CpuFan, 0x0201),
@@ -128,7 +135,7 @@ impl AcerGaming {
             (VendorSensor::GpuTemp, 0x0A01),
         ];
         let mut out = Vec::new();
-        let mut first_err: Option<String> = None;
+        let mut first_err: Option<WmiFailure> = None;
         for (sensor, id) in cmds {
             match self.raw(id) {
                 Ok(raw) => {
@@ -136,33 +143,25 @@ impl AcerGaming {
                     if (raw >> 32) != 0 || (raw & 0xFF) != 0 {
                         continue;
                     }
-                    let value = ((raw >> 8) & 0xFFFF) as u32;
+                    let value = f64::from(((raw >> 8) & 0xFFFF) as u32);
                     let plausible = match sensor.kind() {
-                        SensorKind::Fan => value <= 12_000,
-                        _ => plausible_die(f64::from(value)).is_some(),
+                        SensorKind::Fan => value <= 12_000.0,
+                        _ => plausible_die(value).is_some(),
                     };
                     if plausible {
-                        out.push(VendorReading {
-                            sensor,
-                            value: f64::from(value),
-                        });
+                        out.push(VendorReading { sensor, value });
                     }
                 }
+                Err(e) if e.is_access_denied() => return Err(e),
                 Err(e) => {
                     first_err.get_or_insert(e);
                 }
             }
         }
         if out.is_empty() {
-            Err(first_err.unwrap_or_else(|| "no plausible readings returned".into()))
+            Err(first_err.unwrap_or_else(|| WmiFailure::other("no plausible readings returned")))
         } else {
             Ok(out)
         }
-    }
-}
-
-impl VendorSensorSource for AcerGaming {
-    fn read_sensors(&self) -> Result<Vec<VendorReading>, String> {
-        self.read_all()
     }
 }

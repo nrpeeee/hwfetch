@@ -24,17 +24,27 @@ const fn colorref((r, g, b): (u8, u8, u8)) -> COLORREF {
     COLORREF((b as u32) << 16 | (g as u32) << 8 | r as u32)
 }
 
+/// The native window, once it exists.
+fn hwnd(window: &slint::Window) -> Option<HWND> {
+    let handle = window.window_handle();
+    let RawWindowHandle::Win32(win32) = handle.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    Some(HWND(win32.hwnd.get() as *mut core::ffi::c_void))
+}
+
+/// Whether the window is minimized right now, asked from Windows directly.
+pub(crate) fn is_minimized(window: &slint::Window) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::IsIconic;
+    hwnd(window).is_some_and(|hwnd| unsafe { IsIconic(hwnd) }.as_bool())
+}
+
 /// Applies the colors to `window`. Returns `false` while the native window does not exist yet
 /// (the winit backend creates it once the event loop runs), so the caller can try again.
 pub(crate) fn style(window: &slint::Window) -> bool {
-    let handle = window.window_handle();
-    let Ok(handle) = handle.window_handle() else {
+    let Some(hwnd) = hwnd(window) else {
         return false;
     };
-    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
-        return false;
-    };
-    let hwnd = HWND(win32.hwnd.get() as *mut core::ffi::c_void);
     // Each attribute is best effort: an older Windows rejects the ones it does not know.
     set(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, 1u32);
     set(hwnd, DWMWA_CAPTION_COLOR, colorref(CAPTION_RGB));
