@@ -227,6 +227,34 @@ pub(crate) struct GpuNative {
     pub(crate) vram_total_mb: f64,
 }
 
+/// `%SystemRoot%\System32`, from the API rather than from the environment.
+pub(crate) fn system32_dir() -> Option<std::path::PathBuf> {
+    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buf = [0u16; 260];
+    let len = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
+    (len > 0 && len < buf.len()).then(|| String::from_utf16_lossy(&buf[..len]).into())
+}
+
+/// Limits every later bare-name DLL load to System32 and the app's own folder. By default Windows
+/// also searches the current directory and PATH, where a planted DLL would run with this process's
+/// rights (administrator, once the user accepts the sensor prompt).
+pub(crate) fn restrict_dll_search() {
+    use windows::Win32::System::LibraryLoader::{
+        LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+    };
+    // Best effort: the loads that matter also use absolute paths.
+    let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR) };
+}
+
+/// Opens NVML by absolute path: System32 (current drivers) or the NVSMI folder (older ones).
+/// Both are writable by administrators only.
+pub(crate) fn open_nvml() -> Option<nvml_wrapper::Nvml> {
+    let system = system32_dir().map(|d| d.join("nvml.dll"));
+    let legacy = crate::pawnio::program_files_dir().map(|d| d.join(r"NVIDIA Corporation\NVSMI\nvml.dll"));
+    let path = [system, legacy].into_iter().flatten().find(|p| p.is_file())?;
+    nvml_wrapper::Nvml::builder().lib_path(path.as_os_str()).init().ok()
+}
+
 /// NVIDIA GPU via nvml.dll (ships with the NVIDIA driver, loaded at runtime; absent = None).
 /// Only the first NVIDIA GPU (index 0) is read; without NVML the vendor-neutral PDH GPU
 /// counters supply load and VRAM instead.

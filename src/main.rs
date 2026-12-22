@@ -55,5 +55,6 @@ use wmi::WMIConnection;
 const HISTORY_LEN: usize = 60;
 
 fn main() -> Result<(), slint::PlatformError> {
+    native::restrict_dll_search();
     app::run()
 }

@@ -74,13 +74,7 @@ pub(crate) fn relaunch_as_admin() -> bool {
 /// `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`, from the API rather than
 /// from PATH, so an elevated launch can never pick up a planted `powershell.exe`.
 fn powershell_exe() -> Result<std::path::PathBuf, String> {
-    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
-    let mut buf = [0u16; 260];
-    let len = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
-    if len == 0 || len >= buf.len() {
-        return Err("could not locate the System32 folder".into());
-    }
-    let system32 = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len]));
+    let system32 = crate::native::system32_dir().ok_or("could not locate the System32 folder")?;
     Ok(system32.join(r"WindowsPowerShell\v1.0\powershell.exe"))
 }
 
@@ -98,13 +92,19 @@ impl ConsoleProcess {
     }
 }
 
+/// First statement of every helper script. PowerShell searches the user's own
+/// `Documents\WindowsPowerShell\Modules` before the system folder when it auto-loads a module, so
+/// without this a planted module could replace `Get-FileHash` or `Expand-Archive` in an elevated
+/// console. `$PSHOME` is a constant, and setting the variable loads no module itself.
+const TRUSTED_MODULES_ONLY: &str = r#"$env:PSModulePath="$PSHOME\Modules"; "#;
+
 /// Opens a visible PowerShell console running `script` (the user watches winget / the
 /// download). With `elevate`, Windows shows the UAC prompt first; a refused prompt is an error.
 /// The script travels as `-EncodedCommand`, so no quoting can break it. `-ExecutionPolicy` is not
 /// needed: execution policy applies to script files, not to an inline command.
 pub(crate) fn run_in_console(script: &str, elevate: bool) -> Result<ConsoleProcess, String> {
     let exe = powershell_exe()?;
-    let encoded = powershell_encoded_command(script);
+    let encoded = powershell_encoded_command(&format!("{TRUSTED_MODULES_ONLY}{script}"));
     if elevate {
         return shell_execute_runas(&exe, &format!("-NoProfile -EncodedCommand {encoded}"))
             .map_err(|()| "the administrator prompt was cancelled".to_string());
@@ -192,19 +192,26 @@ const PAWNIO_MODULE_SHA256: [(&str, &str); 8] = [
 
 pub(crate) fn download_pawnio_modules() -> Result<ConsoleProcess, String> {
     let dir = modules_dir().ok_or("could not locate the app folder")?;
+    run_in_console(&module_download_script(&dir), !is_elevated())
+}
+
+/// Script that downloads the pinned module release into `dir`. It always runs elevated, so it
+/// stages inside `dir` (admin-only under Program Files) and not in the user-writable %TEMP%,
+/// where another process could swap files between the steps.
+fn module_download_script(dir: &std::path::Path) -> String {
     let dir_b64 = powershell_encoded_command(&dir.to_string_lossy());
     let table = PAWNIO_MODULE_SHA256
         .iter()
         .map(|(n, h)| format!("'{n}'='{h}'"))
         .collect::<Vec<_>>()
         .join(";");
-    let script = format!(
+    format!(
         "$ErrorActionPreference='Stop'; \
          [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; \
          $d=[System.Text.Encoding]::Unicode.GetString([System.Convert]::FromBase64String('{dir_b64}')); \
          New-Item -ItemType Directory -Force $d | Out-Null; \
          $want=@{{{table}}}; \
-         $t=Join-Path $env:TEMP ('hwfetch_pawnio_' + [guid]::NewGuid().ToString('N')); \
+         $t=Join-Path $d ('.staging_' + [guid]::NewGuid().ToString('N')); \
          New-Item -ItemType Directory $t | Out-Null; \
          try {{ \
            $r=Invoke-RestMethod -UseBasicParsing 'https://api.github.com/repos/namazso/PawnIO.Modules/releases/tags/{PAWNIO_MODULES_TAG}' -Headers @{{'User-Agent'='hwfetch'}}; \
@@ -222,8 +229,7 @@ pub(crate) fn download_pawnio_modules() -> Result<ConsoleProcess, String> {
          }} catch {{ Write-Host \"FAILED: $_\" -ForegroundColor Red \
          }} finally {{ Remove-Item $t -Recurse -Force -ErrorAction SilentlyContinue }}; \
          Write-Host \"Modules in $d\"; Get-ChildItem $d; Start-Sleep 6"
-    );
-    run_in_console(&script, !is_elevated())
+    )
 }
 
 pub(crate) type Hr = i32;
@@ -490,5 +496,18 @@ impl Drop for NamedMutexGuard {
                 let _ = CloseHandle(h);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn module_download_stages_in_the_target_folder() {
+        let script = module_download_script(std::path::Path::new(r"C:\Program Files\HWFetch\modules"));
+        assert!(script.contains("$t=Join-Path $d "));
+        assert!(!script.contains("$env:TEMP"));
+        assert!(TRUSTED_MODULES_ONLY.starts_with("$env:PSModulePath="));
     }
 }

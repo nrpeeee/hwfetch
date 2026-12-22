@@ -538,7 +538,7 @@ impl Collector {
             superio_refresh: Every::after(SUPERIO_REFRESH_PERIOD, STAGGER_STEP * 4),
             acpi_refresh: Every::after(ACPI_REFRESH_PERIOD, STAGGER_STEP * 1),
             local_ip: local_ipv4(),
-            nvml: nvml_wrapper::Nvml::init().ok(),
+            nvml: open_nvml(),
             drive_cache: Vec::new(),
             drive_probes: info.disk_indices.iter().map(|&i| DriveTempProbe::new(i)).collect(),
             dell,
