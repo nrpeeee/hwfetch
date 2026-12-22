@@ -638,3 +638,16 @@ pub(crate) fn apply_details(st: &mut UiState) {
         .collect();
     sync_rows(&st.models.heroes, heroes);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_graphs_span_sixty_seconds() {
+        assert_eq!(collector::LOOP_INTERVAL * HISTORY_LEN as u32, Duration::from_secs(60));
+        let mut h = VecDeque::from(vec![0.0; HISTORY_LEN]);
+        push_hist(&mut h, 1.0);
+        assert_eq!((h.len(), h.back()), (HISTORY_LEN, Some(&1.0)));
+    }
+}

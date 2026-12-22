@@ -38,18 +38,28 @@ pub fn acpi_zone_celsius(decikelvin: u32) -> Option<f64> {
 
 // ---------- AMD / Zhaoxin register decoders ----------
 
-/// Zen: SMN `THM_TCON_CUR_TMP`; bits 31:21 are 1/8 deg C, bit 19 means "range -49..206".
-pub fn zen_celsius(v: u64, tctl_offset: f64) -> f64 {
-    let mut c = ((v >> 21) & 0x7FF) as f64 * 0.125;
-    if v & 0x80000 != 0 {
-        c -= 49.0;
-    }
-    c - tctl_offset
+/// Bits 17:16 (`CurTmpTjSel`), both set: the reading uses the shifted -49..206 range.
+const AMD_TJ_SEL_MASK: u64 = 0x3_0000;
+/// Zen only, bit 19 (`CurTmpRangeSel`): the same shifted range, selected another way.
+const ZEN_RANGE_SEL_BIT: u64 = 0x8_0000;
+const AMD_SHIFTED_RANGE_BIAS_C: f64 = 49.0;
+
+/// `CUR_TMP` of an AMD temperature register: bits 31:21 in 1/8 deg C, less 49 when the register
+/// says it uses the shifted range (the same rule as Linux k10temp's `get_raw_temp`).
+fn amd_cur_temp(v: u64, range_sel_bit: u64) -> f64 {
+    let c = ((v >> 21) & 0x7FF) as f64 * 0.125;
+    let shifted = v & range_sel_bit != 0 || v & AMD_TJ_SEL_MASK == AMD_TJ_SEL_MASK;
+    if shifted { c - AMD_SHIFTED_RANGE_BIAS_C } else { c }
 }
 
-/// K10 / family 15h `REPORTED_TEMPERATURE_CTL`: bits 31:21 are 1/8 deg C.
+/// Zen: SMN `THM_TCON_CUR_TMP`.
+pub fn zen_celsius(v: u64, tctl_offset: f64) -> f64 {
+    amd_cur_temp(v, ZEN_RANGE_SEL_BIT) - tctl_offset
+}
+
+/// K10 / family 15h `REPORTED_TEMPERATURE_CTL`.
 pub fn k10_celsius(v: u64) -> Option<f64> {
-    plausible_die(((v >> 21) & 0x7FF) as f64 * 0.125)
+    plausible_die(amd_cur_temp(v, 0))
 }
 
 /// K8 `THERMTRIP` status: bits 23:16 hold the sensor value, 49 above the real temperature.
@@ -108,6 +118,28 @@ pub fn dell_fan_multiplier(nominal: &[u64]) -> f64 {
         Some(&max) if max > 0 && max <= DELL_NOMINAL_RPM_THRESHOLD => DELL_FAN_UNIT_RPM,
         _ => 1.0,
     }
+}
+
+/// Dell models (exact SMBIOS product names) on which fan calls must not be made at all, from
+/// dell-smm-hwmon's `i8k_blacklist_fan_support_dmi_table` and `i8k_blacklist_fan_type_dmi_table`.
+const DELL_BROKEN_FAN_MODELS: [&str; 8] = [
+    // Any fan call freezes the whole machine for about 500 ms.
+    "Inspiron 7720",
+    "Vostro 3360",
+    "XPS13 9333",
+    "Dell System XPS L502X",
+    // The fan-type call makes the fan speed go up and down at random. Without it the fans cannot
+    // be told apart, so they are not read either.
+    "Studio XPS 8000",
+    "Studio XPS 8100",
+    "Inspiron 580",
+    "Inspiron 3505",
+];
+
+/// Whether the BIOS of this Dell model handles fan calls safely.
+pub fn dell_fan_calls_are_safe(model: &str) -> bool {
+    let model = model.trim();
+    !DELL_BROKEN_FAN_MODELS.contains(&model)
 }
 
 // ---------- CPU performance counters ----------
@@ -463,6 +495,28 @@ mod tests {
         assert_eq!(zen_celsius(raw, 0.0), 50.0);
         assert_eq!(zen_celsius(raw | 0x80000, 0.0), 1.0); // range bit: -49
         assert_eq!(zen_celsius(raw, 20.0), 30.0);
+    }
+
+    #[test]
+    fn amd_tj_select_bits_shift_the_range_only_when_both_are_set() {
+        let raw = (800u64) << 21; // 100 °C before the shift
+        assert_eq!(zen_celsius(raw | 0x3_0000, 0.0), 51.0);
+        assert_eq!(zen_celsius(raw | 0x1_0000, 0.0), 100.0);
+        assert_eq!(zen_celsius(raw | 0x2_0000, 0.0), 100.0);
+        assert_eq!(zen_celsius(raw | 0xB_0000, 0.0), 51.0); // both selectors: shifted once
+        assert_eq!(k10_celsius(raw | 0x3_0000), Some(51.0));
+        // Bit 19 means nothing on K10.
+        assert_eq!(k10_celsius(raw | 0x8_0000), Some(100.0));
+    }
+
+    #[test]
+    fn dell_models_with_broken_fan_calls_are_recognized() {
+        assert!(!dell_fan_calls_are_safe("Inspiron 7720"));
+        assert!(!dell_fan_calls_are_safe("Inspiron 580 ")); // the BIOS string has a trailing space
+        assert!(!dell_fan_calls_are_safe("Dell System XPS L502X"));
+        assert!(dell_fan_calls_are_safe("Inspiron 5805"));
+        assert!(dell_fan_calls_are_safe("XPS 13 9310"));
+        assert!(dell_fan_calls_are_safe(""));
     }
 
     #[test]

@@ -52,7 +52,10 @@ use windows::core::PCWSTR;
 use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
 use wmi::WMIConnection;
 
-const HISTORY_LEN: usize = 60;
+/// Time span of the history graphs. The dashboard labels them "60s" and draws a grid line every
+/// 10 seconds, so the sample count follows from the sampling interval.
+const HISTORY_SECS: usize = 60;
+const HISTORY_LEN: usize = HISTORY_SECS * 1000 / collector::LOOP_INTERVAL.as_millis() as usize;
 
 fn main() -> Result<(), slint::PlatformError> {
     native::restrict_dll_search();

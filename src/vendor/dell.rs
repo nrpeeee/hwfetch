@@ -1,6 +1,6 @@
 use crate::pawnio::{NamedMutexGuard, PawnErr, PawnModule, open_pawn_module};
 use crate::vendor::{VendorReading, VendorSensor, VendorSensorSource};
-use hwfetch_core::decode::{dell_fan_multiplier, plausible_die};
+use hwfetch_core::decode::{dell_fan_calls_are_safe, dell_fan_multiplier, plausible_die};
 use winreg::RegKey;
 use winreg::enums::HKEY_LOCAL_MACHINE;
 
@@ -46,12 +46,16 @@ pub(crate) struct DellSmm {
     fan_multiplier: f64,
 }
 
-/// True on a model listed in `DELL_PLAIN_RPM_MODELS`.
-fn reports_plain_rpm() -> bool {
-    let model: String = RegKey::predef(HKEY_LOCAL_MACHINE)
+/// SMBIOS product name, e.g. "XPS 15 9520".
+fn product_name() -> String {
+    RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey(r"HARDWARE\DESCRIPTION\System\BIOS")
         .and_then(|k| k.get_value("SystemProductName"))
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// True on a model listed in `DELL_PLAIN_RPM_MODELS`.
+fn reports_plain_rpm(model: &str) -> bool {
     DELL_PLAIN_RPM_MODELS.iter().any(|m| model.contains(m))
 }
 
@@ -68,16 +72,20 @@ impl DellSmm {
         d.cpu_sensor = temp_types.iter().position(|&t| t == Some(DELL_TEMP_TYPE_CPU)).map(|i| i as u64);
         d.gpu_sensor = temp_types.iter().position(|&t| t == Some(DELL_TEMP_TYPE_GPU)).map(|i| i as u64);
 
-        let fan_types: [Option<u64>; DELL_MAX_FANS as usize] =
-            std::array::from_fn(|i| d.query(DELL_SMM_GET_FAN_TYPE, i as u64).map(|t| t & 0xFF));
-        d.cpu_fan = fan_types.iter().position(|&t| t == Some(DELL_FAN_TYPE_CPU)).map(|i| i as u64);
-        d.gpu_fan = fan_types.iter().position(|&t| t == Some(DELL_FAN_TYPE_GPU)).map(|i| i as u64);
+        // With no fan detected, no later poll issues a fan call either.
+        let model = product_name();
+        if dell_fan_calls_are_safe(&model) {
+            let fan_types: [Option<u64>; DELL_MAX_FANS as usize] =
+                std::array::from_fn(|i| d.query(DELL_SMM_GET_FAN_TYPE, i as u64).map(|t| t & 0xFF));
+            d.cpu_fan = fan_types.iter().position(|&t| t == Some(DELL_FAN_TYPE_CPU)).map(|i| i as u64);
+            d.gpu_fan = fan_types.iter().position(|&t| t == Some(DELL_FAN_TYPE_GPU)).map(|i| i as u64);
+        }
 
         if d.cpu_sensor.is_none() && d.gpu_sensor.is_none() && d.cpu_fan.is_none() && d.gpu_fan.is_none() {
             return Err(PawnErr::Unsupported);
         }
 
-        if !reports_plain_rpm() {
+        if !reports_plain_rpm(&model) {
             d.fan_multiplier = dell_fan_multiplier(&d.nominal_fan_speeds());
         }
         Ok(d)

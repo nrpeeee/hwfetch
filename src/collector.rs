@@ -4,7 +4,7 @@ use super::*;
 use std::sync::mpsc;
 
 // ---- timing / cadence (previously bare literals scattered through the loop) ----
-const LOOP_INTERVAL: Duration = Duration::from_millis(500);
+pub(crate) const LOOP_INTERVAL: Duration = Duration::from_millis(500);
 const DIRECT_RETRY_INTERVAL: Duration = Duration::from_secs(10);
 /// Offset unit for deferring non-critical probes after startup (first tick stays light).
 const STAGGER_STEP: Duration = Duration::from_millis(250);
