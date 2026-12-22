@@ -1,6 +1,8 @@
 //! Background telemetry collector.
 
 use super::*;
+use gpu::{GpuAdapter, GpuSelection};
+use net::NetMeter;
 use polled::{Every, PolledSource};
 use sources::{
     CPU_POLICY, CpuSource, DELL_POLICY, DellSource, SUPERIO_POLICY, SuperIoSkip, SuperIoSource,
@@ -128,7 +130,8 @@ struct Collector {
     pdh: Option<PdhPoller>,
     ip_refresh: Every,
     local_ip: String,
-    nvml: Option<nvml_wrapper::Nvml>,
+    gpu: GpuSelection,
+    net: NetMeter,
     drive_refresh: Every,
     drive_cache: Vec<DriveLive>,
     /// One open device handle per physical disk (same order as `info.disk_indices`).
@@ -222,7 +225,8 @@ impl Collector {
             pdh: PdhPoller::new(),
             ip_refresh: Every::new(IP_REFRESH_PERIOD, now),
             local_ip: String::new(),
-            nvml: open_nvml(),
+            gpu: GpuSelection::new(),
+            net: NetMeter::default(),
             drive_refresh: Every::new(DRIVE_REFRESH_PERIOD, now),
             drive_cache: Vec::new(),
             drive_probes: Vec::new(),
@@ -240,10 +244,14 @@ impl Collector {
     /// One full sampling pass. Order matters: later steps only fill gaps left by earlier ones.
     fn tick(&mut self, now: Instant) -> TelemetrySnapshot {
         self.take_wmi_news(now);
-        let gpu = self.nvml.as_ref().and_then(read_nvml);
+        self.gpu.refresh();
+        let gpu = self.gpu.read_nvml();
         // PDH GPU counters are the vendor-neutral fallback for whenever NVML reports no load.
         let mut ps = self.sample_pdh(gpu.as_ref().and_then(|g| g.load).is_none());
         let cores = std::mem::take(&mut ps.cores);
+        if let Some(counters) = net::read_counters() {
+            self.net.update(Instant::now(), &counters);
+        }
         let (avg_ghz, max_ghz) = clock_stats(&cores);
         self.raise_peak_ceiling(max_ghz);
 
@@ -314,9 +322,10 @@ impl Collector {
 
     fn sample_pdh(&mut self, want_gpu: bool) -> PdhSample {
         let (topo, hybrid) = (&self.topo, self.has_hybrid);
+        let luid = self.gpu.adapter().map(|a| a.luid.as_str());
         self.pdh
             .as_mut()
-            .map(|p| p.sample(topo, hybrid, want_gpu))
+            .map(|p| p.sample(topo, hybrid, want_gpu, luid))
             .unwrap_or_default()
     }
 
@@ -370,7 +379,7 @@ impl Collector {
     fn merge_live(&self, ps: &PdhSample, gpu: Option<&GpuNative>) -> LiveSensors {
         let mut live = LiveSensors::default();
         apply_gpu(&mut live, gpu);
-        apply_pdh_gpu(&mut live, ps);
+        apply_pdh_gpu(&mut live, ps, self.gpu.adapter());
         apply_direct_cpu(&mut live, self.cpu.value());
         apply_superio(&mut live, self.superio_reading());
         live.cpu_power = live.cpu_power.or(ps.cpu_power_w);
@@ -537,14 +546,18 @@ impl Collector {
             subtitle: self.info.subtitle.clone(),
             cpu_load: ps.cpu_load,
             processes: ps.processes,
-            net_rx_bps: ps.net_rx_bps,
-            net_tx_bps: ps.net_tx_bps,
+            net: self.net.usage(),
             local_ip: self.local_ip.clone(),
             cpu_sensor: cpu_sensor_state(&self.cpu),
             live,
             disks: self.info.disks.clone(),
             os: self.info.os.clone(),
             spec: self.info.spec.clone(),
+            gpu_name: self
+                .gpu
+                .adapter()
+                .map(|a| a.name.clone())
+                .or_else(|| self.info.spec.gpu_name.clone()),
             uptime_secs: uptime_secs(),
             battery: battery_info(self.wmi.live()),
             displays: self.displays.clone(),
@@ -589,9 +602,12 @@ fn apply_gpu(live: &mut LiveSensors, gpu: Option<&GpuNative>) {
 }
 
 /// Vendor-neutral GPU load / VRAM from the PDH counters; NVML wins.
-fn apply_pdh_gpu(live: &mut LiveSensors, ps: &PdhSample) {
+fn apply_pdh_gpu(live: &mut LiveSensors, ps: &PdhSample, adapter: Option<&GpuAdapter>) {
     live.gpu_load = live.gpu_load.or(ps.gpu_load);
     live.gpu_vram_mb = live.gpu_vram_mb.or(ps.gpu_vram_mb);
+    if live.gpu_vram_mb.is_some() && live.gpu_vram_total_mb.is_none() {
+        live.gpu_vram_total_mb = adapter.map(|a| a.vram_mb).filter(|mb| *mb > 0.0);
+    }
 }
 
 /// Super I/O fills gaps only: board temperature from the system input, CPU temperature from

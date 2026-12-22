@@ -8,8 +8,6 @@ type Shared = Rc<RefCell<UiState>>;
 
 const TOAST_SHORT: Duration = Duration::from_secs(3);
 const TOAST_SAVE: Duration = Duration::from_secs(4);
-/// Longest gap counted when integrating network totals
-const MAX_INTEGRATION_SECS: f64 = 5.0;
 /// Longest gap between snapshots that is filled in the history graphs (slow background sampling).
 /// A longer one means the PC was asleep.
 const MAX_HISTORY_GAP: Duration = Duration::from_secs(10);
@@ -30,8 +28,6 @@ impl UiState {
             gpu_hist: zeros(),
             up_hist: zeros(),
             down_hist: zeros(),
-            up_total: 0.0,
-            down_total: 0.0,
             last_snap: None,
             stalled: false,
             minimized: false,
@@ -312,33 +308,20 @@ fn history_points(gap: Duration) -> usize {
     (points.round() as usize).max(1)
 }
 
-/// Folds a new snapshot into the running totals and sparkline historys.
+/// Folds a new snapshot into the sparkline histories.
 fn ingest_snapshot(s: &mut UiState, next: TelemetrySnapshot, captured_at: Instant) {
     let gap = s
         .last_snap
         .map(|t| captured_at.saturating_duration_since(t))
         .unwrap_or_default();
-    let dt = gap.as_secs_f64().min(MAX_INTEGRATION_SECS);
     s.last_snap = Some(captured_at);
-    let tx = if next.net_tx_bps.is_finite() {
-        next.net_tx_bps.max(0.0)
-    } else {
-        0.0
-    };
-    let rx = if next.net_rx_bps.is_finite() {
-        next.net_rx_bps.max(0.0)
-    } else {
-        0.0
-    };
-    s.up_total += tx * dt;
-    s.down_total += rx * dt;
     // One point per `LOOP_INTERVAL`, however far apart the snapshots are, so the graphs keep their
     // 60 second scale while the minimized window is sampled less often.
     for _ in 0..history_points(gap) {
         push_hist(&mut s.clock_hist, next.avg_ghz);
         push_hist(&mut s.gpu_hist, next.live.gpu_load.unwrap_or(0.0) as f32);
-        push_hist(&mut s.up_hist, tx as f32);
-        push_hist(&mut s.down_hist, rx as f32);
+        push_hist(&mut s.up_hist, next.net.tx_bps as f32);
+        push_hist(&mut s.down_hist, next.net.rx_bps as f32);
     }
     s.snap = next;
 }

@@ -189,16 +189,20 @@ pub fn gpu_engine_type(instance: &str) -> &str {
 
 /// Collapses the per-process / per-engine counters to one `(load %, VRAM MB)` pair.
 /// Like Task Manager: load of an adapter = its busiest engine type, summed over processes.
-/// With several adapters (iGPU + dGPU) the busiest one wins; VRAM breaks ties.
+/// `adapter` limits it to the adapter with that LUID (as in the instance names, any case).
+/// Without one the busiest adapter wins; VRAM breaks ties.
 pub fn aggregate_gpu(
     engines: &HashMap<String, f64>,
     memory: &HashMap<String, f64>,
+    adapter: Option<&str>,
 ) -> Option<(f64, f64)> {
+    let wanted =
+        |inst| gpu_luid(inst).filter(|l: &&str| adapter.is_none_or(|a| l.eq_ignore_ascii_case(a)));
     let mut per_type: HashMap<(&str, &str), f64> = HashMap::new();
     for (inst, v) in engines {
         if v.is_finite()
             && *v >= 0.0
-            && let Some(luid) = gpu_luid(inst)
+            && let Some(luid) = wanted(inst)
         {
             *per_type.entry((luid, gpu_engine_type(inst))).or_default() += *v;
         }
@@ -212,7 +216,7 @@ pub fn aggregate_gpu(
     for (inst, bytes) in memory {
         if bytes.is_finite()
             && *bytes >= 0.0
-            && let Some(luid) = gpu_luid(inst)
+            && let Some(luid) = wanted(inst)
         {
             adapters.entry(luid).or_default().1 += *bytes / BYTES_PER_MIB;
         }
@@ -509,7 +513,7 @@ mod tests {
             ("pid_1_luid_0xA_0x1_phys_0_eng_1_engtype_Copy", 10.0),
         ]);
         let memory = map(&[("luid_0xA_0x1_phys_0", 2.0 * BYTES_PER_MIB)]);
-        let (load, vram) = aggregate_gpu(&engines, &memory).unwrap();
+        let (load, vram) = aggregate_gpu(&engines, &memory, None).unwrap();
         assert_eq!(load, 55.0);
         assert_eq!(vram, 2.0);
     }
@@ -521,9 +525,26 @@ mod tests {
             ("pid_1_luid_0xB_0x2_phys_0_eng_0_engtype_3D", 70.0),
             ("pid_2_luid_0xB_0x2_phys_0_eng_0_engtype_3D", 70.0),
         ]);
-        let (load, _) = aggregate_gpu(&engines, &HashMap::new()).unwrap();
+        let (load, _) = aggregate_gpu(&engines, &HashMap::new(), None).unwrap();
         assert_eq!(load, 100.0);
-        assert!(aggregate_gpu(&HashMap::new(), &HashMap::new()).is_none());
+        assert!(aggregate_gpu(&HashMap::new(), &HashMap::new(), None).is_none());
+    }
+
+    #[test]
+    fn a_chosen_adapter_is_not_replaced_by_a_busier_one() {
+        let engines = map(&[
+            ("pid_1_luid_0xA_0x1_phys_0_eng_0_engtype_3D", 5.0),
+            ("pid_1_luid_0xB_0x2_phys_0_eng_0_engtype_3D", 70.0),
+        ]);
+        let memory = map(&[
+            ("luid_0xA_0x1_phys_0", 3.0 * BYTES_PER_MIB),
+            ("luid_0xC_0x3_phys_0", BYTES_PER_MIB),
+        ]);
+        let of = |luid| aggregate_gpu(&engines, &memory, Some(luid));
+        assert_eq!(of("luid_0xa_0x1"), Some((5.0, 3.0)));
+        // Idle: listed with its memory, but no process uses an engine.
+        assert_eq!(of("luid_0xC_0x3"), Some((0.0, 1.0)));
+        assert_eq!(of("luid_0xD_0x4"), None);
     }
 
     #[test]
@@ -610,7 +631,7 @@ mod tests {
 
         let engines = map(&[("pid_1_luid_0xA_0x1_phys_0_eng_0_engtype_3D", f64::INFINITY)]);
         let memory = map(&[("luid_0xA_0x1_phys_0", f64::INFINITY)]);
-        assert_eq!(aggregate_gpu(&engines, &memory), None);
+        assert_eq!(aggregate_gpu(&engines, &memory, None), None);
     }
 
     #[test]

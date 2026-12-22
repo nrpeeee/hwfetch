@@ -267,11 +267,10 @@ pub(crate) fn open_nvml() -> Option<nvml_wrapper::Nvml> {
 }
 
 /// NVIDIA GPU via nvml.dll (ships with the NVIDIA driver, loaded at runtime; absent = None).
-/// Only the first NVIDIA GPU (index 0) is read; without NVML the vendor-neutral PDH GPU
-/// counters supply load and VRAM instead.
-pub(crate) fn read_nvml(nvml: &nvml_wrapper::Nvml) -> Option<GpuNative> {
+/// Without NVML the vendor-neutral PDH GPU counters supply load and VRAM instead.
+pub(crate) fn read_nvml(nvml: &nvml_wrapper::Nvml, index: u32) -> Option<GpuNative> {
     use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor};
-    let dev = nvml.device_by_index(0).ok()?;
+    let dev = nvml.device_by_index(index).ok()?;
     const MIB: f64 = 1_048_576.0;
     Some(GpuNative {
         load: dev.utilization_rates().ok().map(|u| f64::from(u.gpu)),

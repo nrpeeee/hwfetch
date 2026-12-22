@@ -330,7 +330,7 @@ fn apply_cpu(ui: &AppWindow, st: &UiState) {
 // ---------- gpu ----------
 
 fn gpu_name(snap: &TelemetrySnapshot) -> &str {
-    snap.spec.gpu_name.as_deref().unwrap_or(NO_VALUE)
+    snap.gpu_name.as_deref().unwrap_or(NO_VALUE)
 }
 
 fn vram_ratio(live: &LiveSensors) -> f32 {
@@ -522,11 +522,11 @@ fn apply_power(ui: &AppWindow, live: &LiveSensors) {
 
 // ---------- network ----------
 
-fn network_rows(snap: &TelemetrySnapshot, st: &UiState) -> Vec<KvS> {
-    let (up_rate, up_unit) = fmt_rate(snap.net_tx_bps);
-    let (down_rate, down_unit) = fmt_rate(snap.net_rx_bps);
-    let (up_total, up_total_unit) = fmt_total(st.up_total);
-    let (down_total, down_total_unit) = fmt_total(st.down_total);
+fn network_rows(net: &net::NetUsage) -> Vec<KvS> {
+    let (up_rate, up_unit) = fmt_rate(net.tx_bps);
+    let (down_rate, down_unit) = fmt_rate(net.rx_bps);
+    let (up_total, up_total_unit) = fmt_total(net.tx_total as f64);
+    let (down_total, down_total_unit) = fmt_total(net.rx_total as f64);
     vec![
         kv("Upload", up_rate, up_unit, NO_BAR),
         kv("Session", up_total, up_total_unit, NO_BAR),
@@ -538,7 +538,7 @@ fn network_rows(snap: &TelemetrySnapshot, st: &UiState) -> Vec<KvS> {
 fn apply_network(ui: &AppWindow, st: &UiState) {
     let net = ui.global::<NetworkState>();
     net.set_ip(st.snap.local_ip.as_str().into());
-    sync_rows(&st.models.net_rows, network_rows(&st.snap, st));
+    sync_rows(&st.models.net_rows, network_rows(&st.snap.net));
     let (line, area) = spark(&st.up_hist, 1024.0);
     net.set_up(SparkS { line, area });
     let (line, area) = spark(&st.down_hist, 1024.0);

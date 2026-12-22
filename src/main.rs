@@ -6,9 +6,11 @@
 slint::include_modules!();
 
 // ---- data sources (each talks to one piece of hardware / OS API) ----
+mod gpu; // which graphics card is reported (DXGI + NVML)
 mod native; // NVML, drive SMART, topology, RAM, IP
+mod net; // network traffic of the physical cards
 mod pawnio; // PawnIO driver: CPU MSR/SMN/PCI modules and the motherboard Super I/O chip
-mod pdh; // Windows performance counters (CPU, disk, network, GPU)
+mod pdh; // Windows performance counters (CPU, disk, GPU)
 mod static_info; // one-time hardware facts (WMI / registry)
 mod vendor; // laptop / OEM readers (Acer WMI, Dell SMM)
 mod wmi_types; // serde shapes of the WMI classes we query
@@ -22,8 +24,8 @@ mod sensors; // Sensors-tab rows and hero tiles
 mod sources; // the PawnIO readers as polled sources
 mod titlebar; // native title bar colors (DWM)
 mod ui_glue; // helpers that turn snapshots into Slint models
-mod view;
-mod wmi_worker; // the WMI thread: inventory, Acer, ACPI zones, battery // dashboard card bindings
+mod view; // dashboard card bindings
+mod wmi_worker; // the WMI thread: inventory, Acer, ACPI zones, battery
 
 // Pure decoders and thresholds live in the `hwfetch-core` crate (tested on any platform).
 use hwfetch_core::{decode, thresholds};
@@ -44,8 +46,8 @@ use sensors::build_sensor_section;
 use serde::Deserialize;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, VecModel};
 use static_info::{
-    StaticInfo, collect_static_sections, drive_usage, drive_usage_text, system_drive,
-    system_drive_row_label,
+    StaticInfo, collect_static_sections, drive_usage, drive_usage_text, is_ignored_adapter,
+    system_drive, system_drive_row_label,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};

@@ -21,8 +21,6 @@ pub(crate) struct PdhPoller {
     cpu_util_counter: Option<PDH_HCOUNTER>,
     cpu_time_counter: Option<PDH_HCOUNTER>,
     procs_counter: Option<PDH_HCOUNTER>,
-    net_rx_counter: Option<PDH_HCOUNTER>,
-    net_tx_counter: Option<PDH_HCOUNTER>,
     rapl_counter: Option<PDH_HCOUNTER>,
     /// `\GPU Engine(*)\Utilization Percentage` (any WDDM 2.0+ GPU: AMD, Intel, NVIDIA).
     gpu_engine_counter: Option<PDH_HCOUNTER>,
@@ -32,7 +30,7 @@ pub(crate) struct PdhPoller {
 
 #[derive(Default)]
 pub(crate) struct PdhSample {
-    /// Busiest-adapter GPU load in percent (only filled when GPU sampling was requested).
+    /// GPU load in percent (only filled when GPU sampling was requested).
     pub(crate) gpu_load: Option<f64>,
     pub(crate) gpu_vram_mb: Option<f64>,
     pub(crate) cpu_power_w: Option<f64>,
@@ -41,33 +39,12 @@ pub(crate) struct PdhSample {
     pub(crate) write_mbs: f64,
     pub(crate) cpu_load: Option<f64>,
     pub(crate) processes: Option<u32>,
-    pub(crate) net_rx_bps: f64,
-    pub(crate) net_tx_bps: f64,
 }
 
 pub(crate) fn pdh_add(query: PDH_HQUERY, path: &str) -> Option<PDH_HCOUNTER> {
     let w = wide(path);
     let mut c = PDH_HCOUNTER::default();
     unsafe { (PdhAddEnglishCounterW(query, PCWSTR(w.as_ptr()), 0, &mut c) == 0).then_some(c) }
-}
-
-pub(crate) fn net_sum(map: &HashMap<String, f64>) -> f64 {
-    map.iter()
-        .filter(|(k, _)| {
-            let k = k.to_lowercase();
-            ![
-                "hyper-v virtual",
-                "isatap",
-                "teredo",
-                "loopback",
-                "wan miniport",
-                "6to4",
-            ]
-            .iter()
-            .any(|w| k.contains(w))
-        })
-        .map(|(_, &v)| if v.is_finite() { v.max(0.0) } else { 0.0 })
-        .sum()
 }
 
 /// Windows processor groups hold at most 64 logical processors.
@@ -99,8 +76,6 @@ impl PdhPoller {
             let cpu_time_counter =
                 pdh_add(query, r"\Processor Information(_Total)\% Processor Time");
             let procs_counter = pdh_add(query, r"\System\Processes");
-            let net_rx_counter = pdh_add(query, r"\Network Interface(*)\Bytes Received/sec");
-            let net_tx_counter = pdh_add(query, r"\Network Interface(*)\Bytes Sent/sec");
             let rapl_counter = pdh_add(query, r"\Energy Meter(RAPL_Package0_PKG)\Power");
             let gpu_engine_counter = pdh_add(query, r"\GPU Engine(*)\Utilization Percentage");
             let gpu_mem_counter = pdh_add(query, r"\GPU Adapter Memory(*)\Dedicated Usage");
@@ -116,8 +91,6 @@ impl PdhPoller {
                 cpu_util_counter,
                 cpu_time_counter,
                 procs_counter,
-                net_rx_counter,
-                net_tx_counter,
                 rapl_counter,
                 gpu_engine_counter,
                 gpu_mem_counter,
@@ -212,11 +185,12 @@ impl PdhPoller {
         }
         map
     }
-    /// Live GPU load / VRAM from the Windows GPU counters (vendor neutral).
-    pub(crate) fn sample_gpu(&self) -> (Option<f64>, Option<f64>) {
+    /// Live GPU load / VRAM from the Windows GPU counters (vendor neutral), of the adapter with
+    /// this LUID or, without one, of the busiest adapter.
+    pub(crate) fn sample_gpu(&self, luid: Option<&str>) -> (Option<f64>, Option<f64>) {
         let read = |c: Option<PDH_HCOUNTER>| c.map(Self::read_array).unwrap_or_default();
         let (engines, memory) = (read(self.gpu_engine_counter), read(self.gpu_mem_counter));
-        match aggregate_gpu(&engines, &memory) {
+        match aggregate_gpu(&engines, &memory, luid) {
             Some((load, vram_mb)) => (Some(load), (vram_mb > 0.0).then_some(vram_mb)),
             None => (None, None),
         }
@@ -226,6 +200,7 @@ impl PdhPoller {
         topo: &[CoreTopo],
         has_hybrid: bool,
         want_gpu: bool,
+        gpu_luid: Option<&str>,
     ) -> PdhSample {
         unsafe {
             let _ = PdhCollectQueryData(self.query);
@@ -259,18 +234,10 @@ impl PdhPoller {
             .filter(|mw| *mw > 0.0)
             .map(|mw| mw / 1000.0);
         let (gpu_load, gpu_vram_mb) = if want_gpu {
-            self.sample_gpu()
+            self.sample_gpu(gpu_luid)
         } else {
             (None, None)
         };
-        let net_rx_bps = self
-            .net_rx_counter
-            .map(|c| net_sum(&Self::read_array(c)))
-            .unwrap_or(0.0);
-        let net_tx_bps = self
-            .net_tx_counter
-            .map(|c| net_sum(&Self::read_array(c)))
-            .unwrap_or(0.0);
         // The processors come from the counter itself: enumerating the object's instances needs its
         // localized name, which is not "Processor Information" on a non-English Windows.
         let mut thread_mhz: Vec<(usize, f32)> = freqs
@@ -338,8 +305,6 @@ impl PdhPoller {
             write_mbs: write_mbs.max(0.0),
             cpu_load,
             processes,
-            net_rx_bps,
-            net_tx_bps,
         }
     }
 }

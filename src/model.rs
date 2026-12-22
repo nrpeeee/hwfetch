@@ -1,3 +1,4 @@
+use crate::net::NetUsage;
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
@@ -48,8 +49,7 @@ pub(crate) struct TelemetrySnapshot {
     pub(crate) subtitle: String,
     pub(crate) cpu_load: Option<f64>,
     pub(crate) processes: Option<u32>,
-    pub(crate) net_rx_bps: f64,
-    pub(crate) net_tx_bps: f64,
+    pub(crate) net: NetUsage,
     pub(crate) local_ip: String,
     pub(crate) live: LiveSensors,
     pub(crate) cpu_sensor: CpuSensorState,
@@ -58,6 +58,8 @@ pub(crate) struct TelemetrySnapshot {
     pub(crate) os: OsInfo,
     /// Static hardware facts for the dashboard cards.
     pub(crate) spec: Arc<SpecSummary>,
+    /// The card the GPU readings belong to.
+    pub(crate) gpu_name: Option<String>,
     pub(crate) uptime_secs: u64,
     /// `None` on machines without a system battery.
     pub(crate) battery: Option<BatteryInfo>,
@@ -151,8 +153,8 @@ impl Default for TelemetrySnapshot {
             subtitle: String::new(),
             cpu_load: None,
             processes: None,
-            net_rx_bps: 0.0,
-            net_tx_bps: 0.0,
+            net: NetUsage::default(),
+            gpu_name: None,
             local_ip: String::new(),
             live: LiveSensors::default(),
             cpu_sensor: CpuSensorState::default(),

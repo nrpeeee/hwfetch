@@ -89,8 +89,6 @@ pub(crate) struct UiState {
     pub(crate) gpu_hist: VecDeque<f32>,
     pub(crate) up_hist: VecDeque<f32>,
     pub(crate) down_hist: VecDeque<f32>,
-    pub(crate) up_total: f64,
-    pub(crate) down_total: f64,
     /// When the latest snapshot was taken.
     pub(crate) last_snap: Option<Instant>,
     /// No snapshot has arrived for too long: what is on screen is not live.

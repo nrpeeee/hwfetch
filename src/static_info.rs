@@ -28,6 +28,10 @@ pub(crate) const SERIAL_NUMBER_LABEL: &str = "Serial Number";
 /// Virtual / fallback adapters that are not real GPUs.
 const IGNORED_ADAPTERS: [&str; 2] = ["Microsoft Basic", "Microsoft Remote"];
 
+pub(crate) fn is_ignored_adapter(name: &str) -> bool {
+    IGNORED_ADAPTERS.iter().any(|w| name.contains(w))
+}
+
 /// The Windows drive letter (`%SystemDrive%`), not a hardcoded `C:`.
 pub(crate) fn system_drive() -> String {
     // Tolerate a trailing backslash ("C:\\"); matching against WMI is case-insensitive. An empty
@@ -336,7 +340,7 @@ fn read_graphics(cim: &WMIConnection, report: &mut Report, facts: &mut Facts) {
         let Some(name) = clean_str(gpu.name) else {
             continue;
         };
-        if IGNORED_ADAPTERS.iter().any(|w| name.contains(w)) {
+        if is_ignored_adapter(&name) {
             continue;
         }
         let integrated = is_integrated_gpu(&name);
