@@ -1,7 +1,10 @@
+use crate::pawnio::{NamedMutexGuard, PawnErr, PawnModule, open_pawn_module};
+use hwfetch_core::decode::{
+    SioChip, SioFamily, SioTempRole, ite_chip, ite_fan_rpm, ite_temp_celsius, nuvoton_chip,
+    nuvoton_fan_rpm, nuvoton_temp_celsius, nuvoton_temp_role,
+};
 use std::thread;
 use std::time::Duration;
-use crate::pawnio::{NamedMutexGuard, PawnErr, PawnModule, open_pawn_module};
-use hwfetch_core::decode::{SioChip, SioFamily, SioTempRole, ite_chip, ite_fan_rpm, ite_temp_celsius, nuvoton_chip, nuvoton_fan_rpm, nuvoton_temp_celsius, nuvoton_temp_role};
 
 // ---------- Super I/O hardware monitor (PawnIO LpcIO.bin) ----------
 // Motherboards from ASUS, Gigabyte, MSI, ASRock and others put fan tachometers and temperature
@@ -55,8 +58,14 @@ const NUVOTON_FAN_REGS: [u16; 7] = [0x4C0, 0x4C2, 0x4C4, 0x4C6, 0x4C8, 0x4CA, 0x
 /// (temperature register, its source-select register) for the two fixed channels.
 const NUVOTON_FIXED_TEMPS: [(u16, u16); 2] = [(0x27, 0x621), (0x150, 0x622)];
 /// Monitored temperature registers and the registers that select what each one measures.
-const NUVOTON_MONITOR_TEMPS: [(u16, u16); 6] =
-    [(0x73, 0x100), (0x75, 0x200), (0x77, 0x300), (0x79, 0x800), (0x7B, 0x900), (0x7D, 0xA00)];
+const NUVOTON_MONITOR_TEMPS: [(u16, u16); 6] = [
+    (0x73, 0x100),
+    (0x75, 0x200),
+    (0x77, 0x300),
+    (0x79, 0x800),
+    (0x7B, 0x900),
+    (0x7D, 0xA00),
+];
 /// NCT6779 has one monitor channel fewer than its successors.
 const NCT6779_MONITOR_TEMPS: usize = 5;
 const NUVOTON_SOURCE_MASK: u16 = 0x1F;
@@ -152,7 +161,9 @@ pub(crate) struct SuperIo {
 
 impl SuperIo {
     pub(crate) fn disabled_by_user() -> bool {
-        [SUPERIO_DISABLE_ENV, SUPERIO_DISABLE_ENV_LEGACY].iter().any(|name| env_flag(name))
+        [SUPERIO_DISABLE_ENV, SUPERIO_DISABLE_ENV_LEGACY]
+            .iter()
+            .any(|name| env_flag(name))
     }
 
     pub(crate) fn forced_by_user() -> bool {
@@ -171,7 +182,8 @@ impl SuperIo {
             last: Vec::new(),
             polls: 0,
         };
-        let _bus = NamedMutexGuard::isa_bus().ok_or_else(|| PawnErr::Failed("ISA bus busy".into()))?;
+        let _bus =
+            NamedMutexGuard::isa_bus().ok_or_else(|| PawnErr::Failed("ISA bus busy".into()))?;
         for slot in 0..SLOT_COUNT {
             sio.detect_slot(slot);
         }
@@ -221,11 +233,13 @@ impl SuperIo {
     }
 
     fn config_read(&self, reg: u64) -> Option<u64> {
-        self.call(c"ioctl_superio_inb", &[reg], 1).map(|o| o[0] & 0xFF)
+        self.call(c"ioctl_superio_inb", &[reg], 1)
+            .map(|o| o[0] & 0xFF)
     }
 
     fn config_read_word(&self, reg: u64) -> Option<u64> {
-        self.call(c"ioctl_superio_inw", &[reg], 1).map(|o| o[0] & 0xFFFF)
+        self.call(c"ioctl_superio_inw", &[reg], 1)
+            .map(|o| o[0] & 0xFFFF)
     }
 
     fn config_write(&self, reg: u64, value: u64) -> bool {
@@ -285,7 +299,11 @@ impl SuperIo {
         for key in ITE_ENTER_KEY {
             self.port_write(port, key);
         }
-        let last = if slot == 0 { ITE_ENTER_LAST_KEY_SLOT0 } else { ITE_ENTER_LAST_KEY_SLOT1 };
+        let last = if slot == 0 {
+            ITE_ENTER_LAST_KEY_SLOT0
+        } else {
+            ITE_ENTER_LAST_KEY_SLOT1
+        };
         self.port_write(port, last);
     }
 
@@ -337,14 +355,21 @@ impl SuperIo {
                 self.config_write(NUVOTON_REG_IO_SPACE_LOCK, lock & !NUVOTON_IO_SPACE_LOCK_BIT);
             }
         }
-        self.find_bars().then_some(SioDevice { chip, slot, base: base as u16, temp_channels: Vec::new() })
+        self.find_bars().then_some(SioDevice {
+            chip,
+            slot,
+            base: base as u16,
+            temp_channels: Vec::new(),
+        })
     }
 
     fn try_ite(&mut self, slot: u64, port: u64) -> bool {
         self.enter_ite(slot, port);
         let id = self.config_read_word(REG_CHIP_ID);
         let device = match id.map(|id| (id, ite_chip(id as u16))) {
-            Some((_, Some(chip))) => self.ite_device(chip, slot).filter(|d| self.ite_looks_valid(d)),
+            Some((_, Some(chip))) => self
+                .ite_device(chip, slot)
+                .filter(|d| self.ite_looks_valid(d)),
             Some((id, None)) => {
                 self.note_unsupported(port, id);
                 None
@@ -364,7 +389,12 @@ impl SuperIo {
         if base < MIN_PLAUSIBLE_BASE || base & ITE_BASE_ALIGNMENT_MASK != 0 || !enabled {
             return None;
         }
-        self.find_bars().then_some(SioDevice { chip, slot, base: base as u16, temp_channels: Vec::new() })
+        self.find_bars().then_some(SioDevice {
+            chip,
+            slot,
+            base: base as u16,
+            temp_channels: Vec::new(),
+        })
     }
 
     /// The ITE hardware monitor carries a vendor ID and a "configured" bit; refuse ports that don't.
@@ -465,7 +495,10 @@ impl SuperIo {
 
     fn nuvoton_read(&self, d: &SioDevice, reg: u16) -> Option<u64> {
         let base = d.base as u64;
-        let (addr, data) = (base + NUVOTON_ADDR_PORT_OFFSET, base + NUVOTON_DATA_PORT_OFFSET);
+        let (addr, data) = (
+            base + NUVOTON_ADDR_PORT_OFFSET,
+            base + NUVOTON_DATA_PORT_OFFSET,
+        );
         self.nuvoton_select_bank(d, (reg >> NUVOTON_BANK_SHIFT) as u64);
         self.port_write(addr, (reg & 0xFF) as u64);
         self.port_read(data)
@@ -489,14 +522,25 @@ impl SuperIo {
     /// Which temperature registers to read and what each measures, first channel per role that
     /// reads a plausible temperature wins (a disconnected fixed register must not shadow a live one). Run once after detection, with the bus lock held and the chip's slot active.
     fn nuvoton_resolve_channels(&self, d: &SioDevice) -> Vec<(u16, SioTempRole)> {
-        let monitors = if d.chip.name == NCT6779_NAME { NCT6779_MONITOR_TEMPS } else { NUVOTON_MONITOR_TEMPS.len() };
-        let candidates = NUVOTON_FIXED_TEMPS.iter().chain(NUVOTON_MONITOR_TEMPS.iter().take(monitors));
+        let monitors = if d.chip.name == NCT6779_NAME {
+            NCT6779_MONITOR_TEMPS
+        } else {
+            NUVOTON_MONITOR_TEMPS.len()
+        };
+        let candidates = NUVOTON_FIXED_TEMPS
+            .iter()
+            .chain(NUVOTON_MONITOR_TEMPS.iter().take(monitors));
         let mut channels: Vec<(u16, SioTempRole)> = Vec::new();
         for &(temp_reg, source_reg) in candidates {
-            let source = self.nuvoton_read(d, source_reg).map(|s| (s as u16 & NUVOTON_SOURCE_MASK) as u8);
+            let source = self
+                .nuvoton_read(d, source_reg)
+                .map(|s| (s as u16 & NUVOTON_SOURCE_MASK) as u8);
             if let Some(role) = source.and_then(nuvoton_temp_role)
                 && !channels.iter().any(|(_, r)| *r == role)
-                && self.nuvoton_temp_raw(d, temp_reg).and_then(nuvoton_temp_celsius).is_some()
+                && self
+                    .nuvoton_temp_raw(d, temp_reg)
+                    .and_then(nuvoton_temp_celsius)
+                    .is_some()
             {
                 channels.push((temp_reg, role));
             }
@@ -515,15 +559,26 @@ impl SuperIo {
             &d.temp_channels
         };
         for &(temp_reg, role) in channels {
-            if let Some(celsius) = self.nuvoton_temp_raw(d, temp_reg).and_then(nuvoton_temp_celsius) {
-                out.temps.push(SioTemp { label: format!("{} {}", d.chip.name, role.label()), role: Some(role), celsius });
+            if let Some(celsius) = self
+                .nuvoton_temp_raw(d, temp_reg)
+                .and_then(nuvoton_temp_celsius)
+            {
+                out.temps.push(SioTemp {
+                    label: format!("{} {}", d.chip.name, role.label()),
+                    role: Some(role),
+                    celsius,
+                });
             }
         }
         for (i, reg) in NUVOTON_FAN_REGS.iter().enumerate().take(d.chip.fans) {
             let rpm = self.nuvoton_read_word(d, *reg).and_then(nuvoton_fan_rpm);
             if let Some(rpm) = rpm {
                 let is_cpu = i == d.chip.family.cpu_fan_index();
-                out.fans.push(SioFan { label: format!("{} fan {}", d.chip.name, i + 1), is_cpu, rpm });
+                out.fans.push(SioFan {
+                    label: format!("{} fan {}", d.chip.name, i + 1),
+                    is_cpu,
+                    rpm,
+                });
             }
         }
         // Leave the bank selector at 0 for whoever uses the chip next (ACPI methods, other tools).
@@ -544,9 +599,9 @@ impl SuperIo {
         match index {
             3 => bit(ITE_FAN4_ENABLE_BIT),
             4 => bit(ITE_FAN5_ENABLE_BIT),
-            5 if d.chip.alt_sixth_fan => {
-                self.ite_read(d, ITE_ALT_FAN6_ENABLE_REG).is_some_and(|m| m & (1 << ITE_ALT_FAN6_ENABLE_BIT) != 0)
-            }
+            5 if d.chip.alt_sixth_fan => self
+                .ite_read(d, ITE_ALT_FAN6_ENABLE_REG)
+                .is_some_and(|m| m & (1 << ITE_ALT_FAN6_ENABLE_BIT) != 0),
             5 => bit(ITE_FAN6_ENABLE_BIT),
             _ => true,
         }
@@ -554,23 +609,41 @@ impl SuperIo {
 
     fn read_ite(&self, d: &SioDevice, out: &mut SuperIoReading) {
         for i in 0..d.chip.temps {
-            let celsius = self.ite_read(d, ITE_TEMP_BASE_REG + i as u8).and_then(ite_temp_celsius);
+            let celsius = self
+                .ite_read(d, ITE_TEMP_BASE_REG + i as u8)
+                .and_then(ite_temp_celsius);
             if let Some(celsius) = celsius {
                 // Which input is CPU / system / VRM differs per board, so no role is claimed.
-                out.temps.push(SioTemp { label: format!("{} temp {}", d.chip.name, i + 1), role: None, celsius });
+                out.temps.push(SioTemp {
+                    label: format!("{} temp {}", d.chip.name, i + 1),
+                    role: None,
+                    celsius,
+                });
             }
         }
-        let Some(modes) = self.ite_read(d, ITE_FAN_16BIT_REG) else { return };
-        let (lows, highs) =
-            if d.chip.alt_sixth_fan { (ITE_FAN_LOW_REGS_ALT, ITE_FAN_HIGH_REGS_ALT) } else { (ITE_FAN_LOW_REGS, ITE_FAN_HIGH_REGS) };
+        let Some(modes) = self.ite_read(d, ITE_FAN_16BIT_REG) else {
+            return;
+        };
+        let (lows, highs) = if d.chip.alt_sixth_fan {
+            (ITE_FAN_LOW_REGS_ALT, ITE_FAN_HIGH_REGS_ALT)
+        } else {
+            (ITE_FAN_LOW_REGS, ITE_FAN_HIGH_REGS)
+        };
         for i in 0..d.chip.fans.min(lows.len()) {
             if !self.ite_fan_enabled(d, i, modes) {
                 continue;
             }
-            let (Some(lo), Some(hi)) = (self.ite_read(d, lows[i]), self.ite_read(d, highs[i])) else { continue };
+            let (Some(lo), Some(hi)) = (self.ite_read(d, lows[i]), self.ite_read(d, highs[i]))
+            else {
+                continue;
+            };
             if let Some(rpm) = ite_fan_rpm(u16::from(hi) << 8 | u16::from(lo)) {
                 let is_cpu = i == d.chip.family.cpu_fan_index();
-                out.fans.push(SioFan { label: format!("{} fan {}", d.chip.name, i + 1), is_cpu, rpm });
+                out.fans.push(SioFan {
+                    label: format!("{} fan {}", d.chip.name, i + 1),
+                    is_cpu,
+                    rpm,
+                });
             }
         }
     }

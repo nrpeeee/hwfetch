@@ -37,7 +37,11 @@ pub(crate) fn clean_str(s: Option<String>) -> Option<String> {
         .replace("(TM)", "")
         .replace("(tm)", "");
     let v = collapse_whitespace(&stripped);
-    if v.is_empty() || PLACEHOLDER_STRINGS.iter().any(|p| v.eq_ignore_ascii_case(p)) {
+    if v.is_empty()
+        || PLACEHOLDER_STRINGS
+            .iter()
+            .any(|p| v.eq_ignore_ascii_case(p))
+    {
         None
     } else {
         Some(v)

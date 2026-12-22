@@ -138,7 +138,12 @@ fn apply_memory(ui: &AppWindow, st: &UiState) {
 /// Compact list on the dashboard's Memory card.
 fn memory_rows(snap: &TelemetrySnapshot, speed: &str, free: f64) -> Vec<KvS> {
     vec![
-        kv("Load", snap.ram_load_pct.to_string(), "%", snap.ram_load_pct as f32 / 100.0),
+        kv(
+            "Load",
+            snap.ram_load_pct.to_string(),
+            "%",
+            snap.ram_load_pct as f32 / 100.0,
+        ),
         kv("Speed", speed.to_string(), "", NO_BAR),
         kv("Usage", format!("{:.1}", snap.ram_used_gb), "GB", NO_BAR),
         kv("Free", format!("{free:.1}"), "GB", NO_BAR),
@@ -151,10 +156,34 @@ fn memory_stats(snap: &TelemetrySnapshot, speed: &str, rate: f32, free: f64) -> 
     let used_text = format!("{:.1}", snap.ram_used_gb);
     let hot = snap.ram_load_pct > RAM_HOT_PCT;
     vec![
-        stat("Used", Some(used_text), "GB", (snap.ram_used_gb / total) as f32, hot),
-        stat("Free", Some(format!("{free:.1}")), "GB", (free / total) as f32, false),
-        stat("Speed", (!speed.is_empty()).then(|| speed.to_string()), "", rate / MEM_SPEED_BAR_MAX_MTS, false),
-        stat("Modules", snap.spec.mem_modules.map(|n| n.to_string()), "", 0.0, false),
+        stat(
+            "Used",
+            Some(used_text),
+            "GB",
+            (snap.ram_used_gb / total) as f32,
+            hot,
+        ),
+        stat(
+            "Free",
+            Some(format!("{free:.1}")),
+            "GB",
+            (free / total) as f32,
+            false,
+        ),
+        stat(
+            "Speed",
+            (!speed.is_empty()).then(|| speed.to_string()),
+            "",
+            rate / MEM_SPEED_BAR_MAX_MTS,
+            false,
+        ),
+        stat(
+            "Modules",
+            snap.spec.mem_modules.map(|n| n.to_string()),
+            "",
+            0.0,
+            false,
+        ),
     ]
 }
 
@@ -180,11 +209,33 @@ fn apply_board(ui: &AppWindow, st: &UiState) {
 
 fn board_rows(snap: &TelemetrySnapshot) -> Vec<KvS> {
     let firmware = firmware_summary(&snap.spec);
-    let processes = snap.processes.map(|p| p.to_string()).unwrap_or_else(|| NO_VALUE.into());
+    let processes = snap
+        .processes
+        .map(|p| p.to_string())
+        .unwrap_or_else(|| NO_VALUE.into());
     vec![
-        kv("BIOS Ver.", opt_text(snap.spec.bios_version.as_deref()), "", NO_BAR),
-        kv("BIOS Date", opt_text(snap.spec.bios_date.as_deref()), "", NO_BAR),
-        kv("Firmware", if firmware.is_empty() { NO_VALUE.into() } else { firmware }, "", NO_BAR),
+        kv(
+            "BIOS Ver.",
+            opt_text(snap.spec.bios_version.as_deref()),
+            "",
+            NO_BAR,
+        ),
+        kv(
+            "BIOS Date",
+            opt_text(snap.spec.bios_date.as_deref()),
+            "",
+            NO_BAR,
+        ),
+        kv(
+            "Firmware",
+            if firmware.is_empty() {
+                NO_VALUE.into()
+            } else {
+                firmware
+            },
+            "",
+            NO_BAR,
+        ),
         kv("Processes", processes, "", NO_BAR),
     ]
 }
@@ -201,14 +252,19 @@ fn cpu_load_ratio(snap: &TelemetrySnapshot, peak: f32) -> f32 {
 /// Third CPU bar: power when there is no fan reading but power exists, otherwise fan.
 fn cpu_power_or_fan(live: &LiveSensors) -> StatS {
     match (live.cpu_fan, live.cpu_power) {
-        (None, Some(w)) => {
-            stat("Power", Some(format!("{w:.1}")), "W", w as f32 / POWER_BAR_MAX_W, false)
-        }
+        (None, Some(w)) => stat(
+            "Power",
+            Some(format!("{w:.1}")),
+            "W",
+            w as f32 / POWER_BAR_MAX_W,
+            false,
+        ),
         (fan, _) => stat(
             "Fan",
             fan.map(|f| format!("{f:.0}")),
             "RPM",
-            fan.map(|f| (f / DASHBOARD_CPU_FAN_BAR_MAX_RPM) as f32).unwrap_or(0.0),
+            fan.map(|f| (f / DASHBOARD_CPU_FAN_BAR_MAX_RPM) as f32)
+                .unwrap_or(0.0),
             false,
         ),
     }
@@ -241,7 +297,11 @@ fn apply_cpu(ui: &AppWindow, st: &UiState) {
     let cpu = ui.global::<CpuState>();
     let peak = snap.peak_ceiling.max(MIN_PEAK_GHZ);
     let name = short_cpu(&snap.spec.cpu_name);
-    cpu.set_name(if name.is_empty() { NO_VALUE.into() } else { name.into() });
+    cpu.set_name(if name.is_empty() {
+        NO_VALUE.into()
+    } else {
+        name.into()
+    });
     let load = cpu_load_ratio(snap, peak);
     let (line, area) = spark(&st.clock_hist, 1.0);
     cpu.set_metric(LiveMetricS {
@@ -271,13 +331,37 @@ fn vram_ratio(live: &LiveSensors) -> f32 {
 }
 
 fn gpu_stats(live: &LiveSensors) -> Vec<StatS> {
-    let clock_ratio = live.gpu_clock.map(|c| (c / GPU_CLOCK_BAR_MAX_MHZ) as f32).unwrap_or(0.0);
-    let fan_ratio = live.gpu_fan.map(|f| (f / DASHBOARD_GPU_FAN_BAR_MAX_RPM) as f32).unwrap_or(0.0);
+    let clock_ratio = live
+        .gpu_clock
+        .map(|c| (c / GPU_CLOCK_BAR_MAX_MHZ) as f32)
+        .unwrap_or(0.0);
+    let fan_ratio = live
+        .gpu_fan
+        .map(|f| (f / DASHBOARD_GPU_FAN_BAR_MAX_RPM) as f32)
+        .unwrap_or(0.0);
     vec![
         temp_stat("Temperature", live.gpu_temp),
-        stat("Clock", live.gpu_clock.map(|c| format!("{c:.0}")), "MHz", clock_ratio, false),
-        stat("VRAM", live.gpu_vram_mb.map(|m| format!("{m:.0}")), "MB", vram_ratio(live), false),
-        stat("Fan", live.gpu_fan.map(|f| format!("{f:.0}")), "RPM", fan_ratio, false),
+        stat(
+            "Clock",
+            live.gpu_clock.map(|c| format!("{c:.0}")),
+            "MHz",
+            clock_ratio,
+            false,
+        ),
+        stat(
+            "VRAM",
+            live.gpu_vram_mb.map(|m| format!("{m:.0}")),
+            "MB",
+            vram_ratio(live),
+            false,
+        ),
+        stat(
+            "Fan",
+            live.gpu_fan.map(|f| format!("{f:.0}")),
+            "RPM",
+            fan_ratio,
+            false,
+        ),
     ]
 }
 
@@ -291,7 +375,10 @@ fn apply_gpu(ui: &AppWindow, st: &UiState) {
     gpu.set_metric(LiveMetricS {
         track: arc_path(1.0),
         arc: arc_path(load.unwrap_or(0.0)),
-        load: load.map(|g| format!("{:.0}", g * 100.0)).unwrap_or_default().into(),
+        load: load
+            .map(|g| format!("{:.0}", g * 100.0))
+            .unwrap_or_default()
+            .into(),
         sub: power.unwrap_or_else(|| format!("POWER  {NO_VALUE}")).into(),
         line,
         area,
@@ -304,7 +391,10 @@ fn apply_gpu(ui: &AppWindow, st: &UiState) {
 
 /// Lower-case alphanumerics only, so "Samsung SSD 990" matches "SAMSUNG_SSD990".
 fn normalize_model(s: &str) -> String {
-    s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect()
+    s.to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect()
 }
 
 fn drive_row(name: &str, size: String, live: Option<&DriveLive>) -> DriveS {
@@ -312,7 +402,9 @@ fn drive_row(name: &str, size: String, live: Option<&DriveLive>) -> DriveS {
     let (value, unit) = temp.map(temp_parts).unwrap_or_default();
     let ratio = live
         .and_then(|d| d.used_pct.map(|u| u / 100.0))
-        .or_else(|| temp.map(|c| (c - DRIVE_TEMP_BAR_MIN_C) / (DRIVE_TEMP_BAR_MAX_C - DRIVE_TEMP_BAR_MIN_C)))
+        .or_else(|| {
+            temp.map(|c| (c - DRIVE_TEMP_BAR_MIN_C) / (DRIVE_TEMP_BAR_MAX_C - DRIVE_TEMP_BAR_MIN_C))
+        })
         .unwrap_or(0.0)
         .clamp(0.0, 1.0) as f32;
     DriveS {
@@ -400,14 +492,22 @@ fn apply_storage(ui: &AppWindow, st: &UiState) {
 // ---------- power ----------
 
 fn fmt_opt(v: Option<f64>, decimals: usize) -> SharedString {
-    v.map(|x| format!("{x:.decimals$}")).unwrap_or_default().into()
+    v.map(|x| format!("{x:.decimals$}"))
+        .unwrap_or_default()
+        .into()
 }
 
 fn apply_power(ui: &AppWindow, live: &LiveSensors) {
     let power = ui.global::<PowerState>();
-    power.set_cpu(PowerS { watts: fmt_opt(live.cpu_power, 2), volts: fmt_opt(live.cpu_volt, 3) });
+    power.set_cpu(PowerS {
+        watts: fmt_opt(live.cpu_power, 2),
+        volts: fmt_opt(live.cpu_volt, 3),
+    });
     // No GPU source reports a core voltage (NVML does not expose it), so that slot stays empty.
-    power.set_gpu(PowerS { watts: fmt_opt(live.gpu_power, 2), volts: SharedString::new() });
+    power.set_gpu(PowerS {
+        watts: fmt_opt(live.gpu_power, 2),
+        volts: SharedString::new(),
+    });
 }
 
 // ---------- network ----------
@@ -460,10 +560,17 @@ const MAX_DISPLAY_ROWS: usize = 2;
 fn apply_extras(ui: &AppWindow, st: &UiState) {
     let snap = &st.snap;
     sync_rows(&st.models.extra_system, system_rows(snap));
-    sync_rows(&st.models.extra_battery, snap.battery.as_ref().map(battery_rows).unwrap_or_default());
+    sync_rows(
+        &st.models.extra_battery,
+        snap.battery.as_ref().map(battery_rows).unwrap_or_default(),
+    );
     sync_rows(&st.models.extra_fans, fan_rows(&snap.fans));
     let more = snap.fans.len() > EXTRA_CARD_ROWS;
-    ui.global::<ExtrasState>().set_fans_sub(if more { format!("{} total", snap.fans.len()).into() } else { SharedString::new() });
+    ui.global::<ExtrasState>().set_fans_sub(if more {
+        format!("{} total", snap.fans.len()).into()
+    } else {
+        SharedString::new()
+    });
 }
 
 /// Windows edition + version, uptime, then the displays; the build fills a spare row.
@@ -478,9 +585,18 @@ fn system_rows(snap: &TelemetrySnapshot) -> Vec<KvS> {
     rows.push(kv("Uptime", fmt_uptime(snap.uptime_secs), "", NO_BAR));
     let numbered = snap.displays.len() > 1;
     for (i, d) in snap.displays.iter().take(MAX_DISPLAY_ROWS).enumerate() {
-        let label = if numbered { format!("Display {}", i + 1) } else { "Display".to_string() };
+        let label = if numbered {
+            format!("Display {}", i + 1)
+        } else {
+            "Display".to_string()
+        };
         // Plain "x": the Tektur face has no multiplication sign.
-        rows.push(kv(&label, format!("{}x{}", d.width, d.height), &format!("{} Hz", d.hz), NO_BAR));
+        rows.push(kv(
+            &label,
+            format!("{}x{}", d.width, d.height),
+            &format!("{} Hz", d.hz),
+            NO_BAR,
+        ));
     }
     if rows.len() < EXTRA_CARD_ROWS && !os.build.is_empty() {
         rows.insert(rows.len().min(1), kv("Build", os.build.clone(), "", NO_BAR));
@@ -498,7 +614,12 @@ fn battery_rows(b: &BatteryInfo) -> Vec<KvS> {
         kv("Status", battery_status_text(b).to_string(), "", NO_BAR),
     ];
     if let Some(secs) = b.secs_left {
-        rows.push(kv("Time left", fmt_hours_minutes(u64::from(secs)), "", NO_BAR));
+        rows.push(kv(
+            "Time left",
+            fmt_hours_minutes(u64::from(secs)),
+            "",
+            NO_BAR,
+        ));
     }
     if let Some(w) = b.rate_w {
         // + charging, - draining
@@ -514,7 +635,14 @@ fn battery_rows(b: &BatteryInfo) -> Vec<KvS> {
 fn fan_rows(fans: &[FanReading]) -> Vec<KvS> {
     fans.iter()
         .take(EXTRA_CARD_ROWS)
-        .map(|f| kv(&short_fan_label(&f.label), format!("{:.0}", f.rpm), "RPM", NO_BAR))
+        .map(|f| {
+            kv(
+                &short_fan_label(&f.label),
+                format!("{:.0}", f.rpm),
+                "RPM",
+                NO_BAR,
+            )
+        })
         .collect()
 }
 
@@ -524,8 +652,13 @@ fn short_fan_label(label: &str) -> String {
     let mut words = label.split_whitespace();
     let first = words.next().unwrap_or("");
     let rest: Vec<&str> = words.collect();
-    let looks_like_model = first.chars().any(|c| c.is_ascii_digit()) && first.chars().any(|c| c.is_ascii_uppercase());
-    let short = if looks_like_model && !rest.is_empty() { rest.join(" ") } else { label.to_string() };
+    let looks_like_model =
+        first.chars().any(|c| c.is_ascii_digit()) && first.chars().any(|c| c.is_ascii_uppercase());
+    let short = if looks_like_model && !rest.is_empty() {
+        rest.join(" ")
+    } else {
+        label.to_string()
+    };
     let mut chars = short.chars();
     match chars.next() {
         Some(c) => c.to_uppercase().chain(chars).collect(),

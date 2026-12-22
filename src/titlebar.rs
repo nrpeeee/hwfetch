@@ -8,8 +8,8 @@
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{COLORREF, HWND};
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE,
-    DwmSetWindowAttribute,
+    DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
 };
 
 /// Matches `T.bg` in ui/theme.slint.
@@ -28,8 +28,12 @@ const fn colorref((r, g, b): (u8, u8, u8)) -> COLORREF {
 /// (the winit backend creates it once the event loop runs), so the caller can try again.
 pub(crate) fn style(window: &slint::Window) -> bool {
     let handle = window.window_handle();
-    let Ok(handle) = handle.window_handle() else { return false };
-    let RawWindowHandle::Win32(win32) = handle.as_raw() else { return false };
+    let Ok(handle) = handle.window_handle() else {
+        return false;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return false;
+    };
     let hwnd = HWND(win32.hwnd.get() as *mut core::ffi::c_void);
     // Each attribute is best effort: an older Windows rejects the ones it does not know.
     set(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, 1u32);
@@ -41,6 +45,11 @@ pub(crate) fn style(window: &slint::Window) -> bool {
 
 fn set<T>(hwnd: HWND, attribute: DWMWINDOWATTRIBUTE, value: T) {
     unsafe {
-        let _ = DwmSetWindowAttribute(hwnd, attribute, &value as *const T as *const _, std::mem::size_of::<T>() as u32);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            attribute,
+            &value as *const T as *const _,
+            std::mem::size_of::<T>() as u32,
+        );
     }
 }

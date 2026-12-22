@@ -1,4 +1,7 @@
-#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
 
 slint::include_modules!();
 
@@ -15,8 +18,8 @@ mod collector; // background sampling pipeline
 mod format; // number / temperature formatting
 mod model; // TelemetrySnapshot and friends
 mod sensors; // Sensors-tab rows and hero tiles
-mod ui_glue; // helpers that turn snapshots into Slint models
 mod titlebar; // native title bar colors (DWM)
+mod ui_glue; // helpers that turn snapshots into Slint models
 mod view; // dashboard card bindings
 
 // Pure decoders and thresholds live in the `hwfetch-core` crate (tested on any platform).
@@ -33,13 +36,13 @@ use ui_glue::*;
 use vendor::*;
 use wmi_types::*;
 
-use collector::{spawn_collector, CollectorHandle};
+use collector::{CollectorHandle, spawn_collector};
 use sensors::build_sensor_section;
-use thresholds::*;
 use serde::Deserialize;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, VecModel};
 use static_info::{
-    collect_static_sections, drive_usage, drive_usage_text, system_drive, system_drive_row_label, StaticInfo,
+    StaticInfo, collect_static_sections, drive_usage, drive_usage_text, system_drive,
+    system_drive_row_label,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -47,9 +50,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
+use thresholds::*;
 use view::apply;
 use windows::core::PCWSTR;
-use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
+use winreg::{RegKey, enums::HKEY_LOCAL_MACHINE};
 use wmi::WMIConnection;
 
 /// Time span of the history graphs. The dashboard labels them "60s" and draws a grid line every

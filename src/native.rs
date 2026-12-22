@@ -1,11 +1,11 @@
 use crate::model::DisplayInfo;
 use crate::pdh::{LOGICAL_PROCESSORS_PER_GROUP, wide};
 use hwfetch_core::thresholds::MAX_PLAUSIBLE_TEMP_C;
-use windows::core::PCWSTR;
 use windows::Win32::System::SystemInformation::{
-    GetLogicalProcessorInformationEx, GlobalMemoryStatusEx, RelationProcessorCore, GROUP_AFFINITY,
-    MEMORYSTATUSEX, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+    GROUP_AFFINITY, GetLogicalProcessorInformationEx, GlobalMemoryStatusEx, MEMORYSTATUSEX,
+    RelationProcessorCore, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
 };
+use windows::core::PCWSTR;
 
 pub(crate) struct CoreTopo {
     pub(crate) is_p_core: bool,
@@ -54,7 +54,8 @@ pub(crate) fn get_core_topology() -> Vec<CoreTopo> {
                 )
             };
             let masks_offset = (masks as usize).saturating_sub(entry as usize);
-            let max_groups = size.saturating_sub(masks_offset) / std::mem::size_of::<GROUP_AFFINITY>();
+            let max_groups =
+                size.saturating_sub(masks_offset) / std::mem::size_of::<GROUP_AFFINITY>();
             let mut threads = Vec::new();
             for i in 0..group_count.min(max_groups) {
                 let gm = unsafe { masks.add(i).read_unaligned() };
@@ -106,9 +107,8 @@ pub(crate) fn is_integrated_gpu(name: &str) -> bool {
             return true;
         }
         return n == "intel arc graphics"
-            || n.split_whitespace().any(|tok| {
-                matches!(tok, "130t" | "140t" | "130v" | "140v")
-            });
+            || n.split_whitespace()
+                .any(|tok| matches!(tok, "130t" | "140t" | "130v" | "140v"));
     }
     if let Some(rest) = n.strip_prefix("amd radeon ") {
         let core = rest.strip_suffix(" graphics").unwrap_or(rest);
@@ -116,7 +116,8 @@ pub(crate) fn is_integrated_gpu(name: &str) -> bool {
             return true;
         }
         let tokens: Vec<&str> = core.split(' ').collect();
-        if tokens.len() == 2 && tokens[0] == "vega" && tokens[1].chars().all(|c| c.is_ascii_digit()) {
+        if tokens.len() == 2 && tokens[0] == "vega" && tokens[1].chars().all(|c| c.is_ascii_digit())
+        {
             return true;
         }
         if tokens.len() == 1
@@ -154,8 +155,8 @@ pub(crate) fn local_ipv4() -> String {
     use std::net::Ipv4Addr;
     use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
     use windows::Win32::NetworkManagement::IpHelper::{
-        GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
-        GAA_FLAG_SKIP_FRIENDLY_NAME, GAA_FLAG_SKIP_MULTICAST, IF_TYPE_SOFTWARE_LOOPBACK,
+        GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_FRIENDLY_NAME,
+        GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses, IF_TYPE_SOFTWARE_LOOPBACK,
         IP_ADAPTER_ADDRESSES_LH,
     };
     use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
@@ -243,16 +244,25 @@ pub(crate) fn restrict_dll_search() {
         LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
     };
     // Best effort: the loads that matter also use absolute paths.
-    let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR) };
+    let _ = unsafe {
+        SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR)
+    };
 }
 
 /// Opens NVML by absolute path: System32 (current drivers) or the NVSMI folder (older ones).
 /// Both are writable by administrators only.
 pub(crate) fn open_nvml() -> Option<nvml_wrapper::Nvml> {
     let system = system32_dir().map(|d| d.join("nvml.dll"));
-    let legacy = crate::pawnio::program_files_dir().map(|d| d.join(r"NVIDIA Corporation\NVSMI\nvml.dll"));
-    let path = [system, legacy].into_iter().flatten().find(|p| p.is_file())?;
-    nvml_wrapper::Nvml::builder().lib_path(path.as_os_str()).init().ok()
+    let legacy =
+        crate::pawnio::program_files_dir().map(|d| d.join(r"NVIDIA Corporation\NVSMI\nvml.dll"));
+    let path = [system, legacy]
+        .into_iter()
+        .flatten()
+        .find(|p| p.is_file())?;
+    nvml_wrapper::Nvml::builder()
+        .lib_path(path.as_os_str())
+        .init()
+        .ok()
 }
 
 /// NVIDIA GPU via nvml.dll (ships with the NVIDIA driver, loaded at runtime; absent = None).
@@ -269,10 +279,22 @@ pub(crate) fn read_nvml(nvml: &nvml_wrapper::Nvml) -> Option<GpuNative> {
             .ok()
             .map(f64::from)
             .filter(|t| *t > 0.0 && *t < MAX_PLAUSIBLE_TEMP_C),
-        clock: dev.clock_info(Clock::Graphics).map(|c| c as f64).unwrap_or(0.0),
-        power: dev.power_usage().map(|mw| mw as f64 / 1000.0).unwrap_or(0.0),
-        vram_used_mb: mem.as_ref().map(|m| m.used as f64 / 1_048_576.0).unwrap_or(0.0),
-        vram_total_mb: mem.as_ref().map(|m| m.total as f64 / 1_048_576.0).unwrap_or(0.0),
+        clock: dev
+            .clock_info(Clock::Graphics)
+            .map(|c| c as f64)
+            .unwrap_or(0.0),
+        power: dev
+            .power_usage()
+            .map(|mw| mw as f64 / 1000.0)
+            .unwrap_or(0.0),
+        vram_used_mb: mem
+            .as_ref()
+            .map(|m| m.used as f64 / 1_048_576.0)
+            .unwrap_or(0.0),
+        vram_total_mb: mem
+            .as_ref()
+            .map(|m| m.total as f64 / 1_048_576.0)
+            .unwrap_or(0.0),
     })
 }
 
@@ -286,7 +308,10 @@ pub(crate) struct DriveTempProbe {
 
 impl DriveTempProbe {
     pub(crate) fn new(index: u32) -> Self {
-        Self { index, handle: None }
+        Self {
+            index,
+            handle: None,
+        }
     }
 
     pub(crate) fn read(&mut self) -> Option<f64> {
@@ -340,11 +365,11 @@ fn open_physical_drive(index: u32) -> Option<windows::Win32::Foundation::HANDLE>
 /// `Err` when the query itself failed (the handle is suspect); `Ok(None)` when the drive simply
 /// reports no plausible temperature.
 fn query_drive_temp(h: windows::Win32::Foundation::HANDLE) -> Result<Option<f64>, ()> {
-    use windows::Win32::System::Ioctl::{
-        PropertyStandardQuery, StorageDeviceTemperatureProperty, IOCTL_STORAGE_QUERY_PROPERTY,
-        STORAGE_PROPERTY_QUERY, STORAGE_TEMPERATURE_DATA_DESCRIPTOR,
-    };
     use windows::Win32::System::IO::DeviceIoControl;
+    use windows::Win32::System::Ioctl::{
+        IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_PROPERTY_QUERY,
+        STORAGE_TEMPERATURE_DATA_DESCRIPTOR, StorageDeviceTemperatureProperty,
+    };
     let query = STORAGE_PROPERTY_QUERY {
         PropertyId: StorageDeviceTemperatureProperty,
         QueryType: PropertyStandardQuery,
@@ -382,7 +407,15 @@ pub(crate) fn disk_space(root: &str) -> Option<(u64, u64)> {
     use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let path = wide(root);
     let (mut total, mut free) = (0u64, 0u64);
-    unsafe { GetDiskFreeSpaceExW(PCWSTR(path.as_ptr()), None, Some(&mut total), Some(&mut free)) }.ok()?;
+    unsafe {
+        GetDiskFreeSpaceExW(
+            PCWSTR(path.as_ptr()),
+            None,
+            Some(&mut total),
+            Some(&mut free),
+        )
+    }
+    .ok()?;
     (total > 0).then_some((total, free))
 }
 
@@ -404,9 +437,23 @@ pub(crate) fn use_fahrenheit() -> bool {
 pub(crate) fn local_short_date(year: u16, month: u16, day: u16) -> Option<String> {
     use windows::Win32::Foundation::SYSTEMTIME;
     use windows::Win32::Globalization::{DATE_SHORTDATE, GetDateFormatEx};
-    let date = SYSTEMTIME { wYear: year, wMonth: month, wDay: day, ..Default::default() };
+    let date = SYSTEMTIME {
+        wYear: year,
+        wMonth: month,
+        wDay: day,
+        ..Default::default()
+    };
     let mut buf = [0u16; 64];
-    let len = unsafe { GetDateFormatEx(PCWSTR::null(), DATE_SHORTDATE, Some(&date), PCWSTR::null(), Some(&mut buf), PCWSTR::null()) };
+    let len = unsafe {
+        GetDateFormatEx(
+            PCWSTR::null(),
+            DATE_SHORTDATE,
+            Some(&date),
+            PCWSTR::null(),
+            Some(&mut buf),
+            PCWSTR::null(),
+        )
+    };
     // The count includes the terminating NUL.
     let len = usize::try_from(len).ok().filter(|&n| n > 1)?;
     Some(String::from_utf16_lossy(&buf[..len - 1]))
@@ -463,19 +510,28 @@ pub(crate) fn power_status() -> Option<PowerStatus> {
 /// Current mode of every display attached to the desktop, primary first.
 pub(crate) fn displays() -> Vec<DisplayInfo> {
     use windows::Win32::Graphics::Gdi::{
-        DEVMODEW, DISPLAY_DEVICE_ATTACHED_TO_DESKTOP, DISPLAY_DEVICE_PRIMARY_DEVICE, DISPLAY_DEVICEW,
-        ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW, EnumDisplaySettingsW,
+        DEVMODEW, DISPLAY_DEVICE_ATTACHED_TO_DESKTOP, DISPLAY_DEVICE_PRIMARY_DEVICE,
+        DISPLAY_DEVICEW, ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW, EnumDisplaySettingsW,
     };
     let mut out = Vec::new();
     for index in 0.. {
-        let mut device = DISPLAY_DEVICEW { cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+        let mut device = DISPLAY_DEVICEW {
+            cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+            ..Default::default()
+        };
         if !unsafe { EnumDisplayDevicesW(PCWSTR::null(), index, &mut device, 0) }.as_bool() {
             break;
         }
-        if !device.StateFlags.contains(DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) {
+        if !device
+            .StateFlags
+            .contains(DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)
+        {
             continue;
         }
-        let mut mode = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+        let mut mode = DEVMODEW {
+            dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
         let name = PCWSTR(device.DeviceName.as_ptr());
         if unsafe { EnumDisplaySettingsW(name, ENUM_CURRENT_SETTINGS, &mut mode) }.as_bool()
             && mode.dmPelsWidth > 0

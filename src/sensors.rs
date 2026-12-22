@@ -14,7 +14,13 @@ pub fn build_sensor_section(
     let mut rows = native.to_vec();
     rows.extend(acpi.iter().cloned());
     let heroes = build_heroes(live);
-    (InfoSection { name: SectionId::Sensors.display().into(), rows }, heroes)
+    (
+        InfoSection {
+            name: SectionId::Sensors.display().into(),
+            rows,
+        },
+        heroes,
+    )
 }
 
 /// Top-of-tab hero tiles built from live native sensors (up to `MAX_HERO_TILES`).
@@ -27,8 +33,20 @@ fn build_heroes(live: &LiveSensors) -> Vec<HeroSensor> {
         ("CPU POWER", live.cpu_power, SensorKind::Power, p_lo, p_hi),
         ("GPU TEMP", live.gpu_temp, SensorKind::Temp, t_lo, t_hi),
         ("GPU POWER", live.gpu_power, SensorKind::Power, p_lo, p_hi),
-        ("CPU FAN", live.cpu_fan.filter(|&v| v > 0.0), SensorKind::Fan, f_lo, f_hi),
-        ("GPU FAN", live.gpu_fan.filter(|&v| v > 0.0), SensorKind::Fan, f_lo, f_hi),
+        (
+            "CPU FAN",
+            live.cpu_fan.filter(|&v| v > 0.0),
+            SensorKind::Fan,
+            f_lo,
+            f_hi,
+        ),
+        (
+            "GPU FAN",
+            live.gpu_fan.filter(|&v| v > 0.0),
+            SensorKind::Fan,
+            f_lo,
+            f_hi,
+        ),
     ];
     candidates
         .into_iter()

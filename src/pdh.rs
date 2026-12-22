@@ -1,8 +1,8 @@
 use super::*;
 use windows::Win32::System::Performance::{
+    PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY,
     PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
-    PdhGetFormattedCounterValue, PdhOpenQueryW, PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W,
-    PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY,
+    PdhGetFormattedCounterValue, PdhOpenQueryW,
 };
 
 const PDH_CSTATUS_VALID_DATA: u32 = 0x0000_0000;
@@ -48,18 +48,23 @@ pub(crate) struct PdhSample {
 pub(crate) fn pdh_add(query: PDH_HQUERY, path: &str) -> Option<PDH_HCOUNTER> {
     let w = wide(path);
     let mut c = PDH_HCOUNTER::default();
-    unsafe {
-        (PdhAddEnglishCounterW(query, PCWSTR(w.as_ptr()), 0, &mut c) == 0).then_some(c)
-    }
+    unsafe { (PdhAddEnglishCounterW(query, PCWSTR(w.as_ptr()), 0, &mut c) == 0).then_some(c) }
 }
 
 pub(crate) fn net_sum(map: &HashMap<String, f64>) -> f64 {
     map.iter()
         .filter(|(k, _)| {
             let k = k.to_lowercase();
-            !["hyper-v virtual", "isatap", "teredo", "loopback", "wan miniport", "6to4"]
-                .iter()
-                .any(|w| k.contains(w))
+            ![
+                "hyper-v virtual",
+                "isatap",
+                "teredo",
+                "loopback",
+                "wan miniport",
+                "6to4",
+            ]
+            .iter()
+            .any(|w| k.contains(w))
         })
         .map(|(_, &v)| if v.is_finite() { v.max(0.0) } else { 0.0 })
         .sum()
@@ -81,15 +86,18 @@ impl PdhPoller {
             let mut perf_counter = PDH_HCOUNTER::default();
             // The per-core clocks are what this poller is for: without them it is not worth keeping.
             if PdhAddEnglishCounterW(query, PCWSTR(freq_path.as_ptr()), 0, &mut freq_counter) != 0
-                || PdhAddEnglishCounterW(query, PCWSTR(perf_path.as_ptr()), 0, &mut perf_counter) != 0
+                || PdhAddEnglishCounterW(query, PCWSTR(perf_path.as_ptr()), 0, &mut perf_counter)
+                    != 0
             {
                 let _ = PdhCloseQuery(query);
                 return None;
             }
             let disk_read_counter = pdh_add(query, r"\PhysicalDisk(_Total)\Disk Read Bytes/sec");
             let disk_write_counter = pdh_add(query, r"\PhysicalDisk(_Total)\Disk Write Bytes/sec");
-            let cpu_util_counter = pdh_add(query, r"\Processor Information(_Total)\% Processor Utility");
-            let cpu_time_counter = pdh_add(query, r"\Processor Information(_Total)\% Processor Time");
+            let cpu_util_counter =
+                pdh_add(query, r"\Processor Information(_Total)\% Processor Utility");
+            let cpu_time_counter =
+                pdh_add(query, r"\Processor Information(_Total)\% Processor Time");
             let procs_counter = pdh_add(query, r"\System\Processes");
             let net_rx_counter = pdh_add(query, r"\Network Interface(*)\Bytes Received/sec");
             let net_tx_counter = pdh_add(query, r"\Network Interface(*)\Bytes Sent/sec");
@@ -181,7 +189,10 @@ impl PdhPoller {
                         continue;
                     }
                     let name_start = item.szName.0 as usize;
-                    if name_start < buf_start || name_start >= buf_end || !name_start.is_multiple_of(2) {
+                    if name_start < buf_start
+                        || name_start >= buf_end
+                        || !name_start.is_multiple_of(2)
+                    {
                         continue;
                     }
                     // Bound the NUL scan to the remaining bytes of the buffer.
@@ -210,14 +221,27 @@ impl PdhPoller {
             None => (None, None),
         }
     }
-    pub(crate) fn sample(&mut self, topo: &[CoreTopo], has_hybrid: bool, want_gpu: bool) -> PdhSample {
+    pub(crate) fn sample(
+        &mut self,
+        topo: &[CoreTopo],
+        has_hybrid: bool,
+        want_gpu: bool,
+    ) -> PdhSample {
         unsafe {
             let _ = PdhCollectQueryData(self.query);
         }
         let freqs = Self::read_array(self.freq_counter);
         let perfs = Self::read_array(self.perf_counter);
-        let read_mbs = self.disk_read_counter.and_then(Self::read_scalar).unwrap_or(0.0) / 1_048_576.0;
-        let write_mbs = self.disk_write_counter.and_then(Self::read_scalar).unwrap_or(0.0) / 1_048_576.0;
+        let read_mbs = self
+            .disk_read_counter
+            .and_then(Self::read_scalar)
+            .unwrap_or(0.0)
+            / 1_048_576.0;
+        let write_mbs = self
+            .disk_write_counter
+            .and_then(Self::read_scalar)
+            .unwrap_or(0.0)
+            / 1_048_576.0;
         let cpu_load = self
             .cpu_util_counter
             .and_then(Self::read_scalar)
@@ -234,9 +258,19 @@ impl PdhPoller {
             .and_then(Self::read_scalar)
             .filter(|mw| *mw > 0.0)
             .map(|mw| mw / 1000.0);
-        let (gpu_load, gpu_vram_mb) = if want_gpu { self.sample_gpu() } else { (None, None) };
-        let net_rx_bps = self.net_rx_counter.map(|c| net_sum(&Self::read_array(c))).unwrap_or(0.0);
-        let net_tx_bps = self.net_tx_counter.map(|c| net_sum(&Self::read_array(c))).unwrap_or(0.0);
+        let (gpu_load, gpu_vram_mb) = if want_gpu {
+            self.sample_gpu()
+        } else {
+            (None, None)
+        };
+        let net_rx_bps = self
+            .net_rx_counter
+            .map(|c| net_sum(&Self::read_array(c)))
+            .unwrap_or(0.0);
+        let net_tx_bps = self
+            .net_tx_counter
+            .map(|c| net_sum(&Self::read_array(c)))
+            .unwrap_or(0.0);
         // The processors come from the counter itself: enumerating the object's instances needs its
         // localized name, which is not "Processor Information" on a non-English Windows.
         let mut thread_mhz: Vec<(usize, f32)> = freqs

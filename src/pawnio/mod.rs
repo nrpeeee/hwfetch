@@ -1,8 +1,8 @@
+use crate::model::{CpuSensorState, SensorAction};
+use crate::pdh::{LOGICAL_PROCESSORS_PER_GROUP, wide};
+use hwfetch_core::decode::powershell_encoded_command;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::Win32::System::SystemInformation::GROUP_AFFINITY;
-use crate::model::{CpuSensorState, SensorAction};
-use crate::pdh::{wide, LOGICAL_PROCESSORS_PER_GROUP};
-use hwfetch_core::decode::powershell_encoded_command;
 use windows::core::PCWSTR;
 use winreg::RegKey;
 use winreg::enums::HKEY_LOCAL_MACHINE;
@@ -23,10 +23,22 @@ pub(crate) enum PawnErr {
 impl PawnErr {
     pub(crate) fn state(&self) -> CpuSensorState {
         let (t, a) = match self {
-            PawnErr::NoDriver => ("CPU sensors: click to install PawnIO".to_string(), SensorAction::InstallDriver),
-            PawnErr::NoModule => ("CPU sensors: click to get driver modules".to_string(), SensorAction::DownloadModules),
-            PawnErr::NeedAdmin => ("CPU sensors: click to run as admin".to_string(), SensorAction::RelaunchAdmin),
-            PawnErr::Unsupported => ("CPU sensors: CPU not supported".to_string(), SensorAction::None),
+            PawnErr::NoDriver => (
+                "CPU sensors: click to install PawnIO".to_string(),
+                SensorAction::InstallDriver,
+            ),
+            PawnErr::NoModule => (
+                "CPU sensors: click to get driver modules".to_string(),
+                SensorAction::DownloadModules,
+            ),
+            PawnErr::NeedAdmin => (
+                "CPU sensors: click to run as admin".to_string(),
+                SensorAction::RelaunchAdmin,
+            ),
+            PawnErr::Unsupported => (
+                "CPU sensors: CPU not supported".to_string(),
+                SensorAction::None,
+            ),
             PawnErr::Failed(e) => (format!("CPU sensors: {e}"), SensorAction::None),
         };
         CpuSensorState { text: t, action: a }
@@ -42,7 +54,9 @@ impl PawnErr {
 
 pub(crate) fn is_elevated() -> bool {
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+    use windows::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     unsafe {
         let mut tok = HANDLE::default();
@@ -121,14 +135,18 @@ pub(crate) fn run_in_console(script: &str, elevate: bool) -> Result<ConsoleProce
 
 /// `ShellExecuteExW` with the "runas" verb: starts `exe` elevated (UAC prompt).
 fn shell_execute_runas(exe: &std::path::Path, params: &str) -> Result<ConsoleProcess, ()> {
-    use windows::core::w;
-    use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows::Win32::UI::Shell::{
+        SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::w;
     let exe_w = wide(&exe.to_string_lossy());
     let params_w = wide(params);
     // An explicit working directory: otherwise the elevated process inherits the caller's.
     let dir_w = exe.parent().map(|p| wide(&p.to_string_lossy()));
-    let dir_ptr = dir_w.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr()));
+    let dir_ptr = dir_w
+        .as_ref()
+        .map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr()));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         // NOASYNC: the calling worker thread has no message loop.
@@ -143,7 +161,8 @@ fn shell_execute_runas(exe: &std::path::Path, params: &str) -> Result<ConsolePro
     unsafe { ShellExecuteExW(&mut info) }.map_err(|_| ())?;
     let process = info.hProcess;
     // SAFETY: NOCLOSEPROCESS makes this handle ours to close.
-    let process = (!process.is_invalid()).then(|| unsafe { OwnedHandle::from_raw_handle(process.0) });
+    let process =
+        (!process.is_invalid()).then(|| unsafe { OwnedHandle::from_raw_handle(process.0) });
     Ok(ConsoleProcess(process))
 }
 
@@ -152,7 +171,10 @@ fn shell_execute_runas(exe: &std::path::Path, params: &str) -> Result<ConsolePro
 /// PawnIO driver refuses any module blob that is not signed by its publisher, so a swapped file
 /// fails to load (`PawnErr::Failed("module rejected")`) instead of running in the kernel.
 pub(crate) fn modules_dir() -> Option<std::path::PathBuf> {
-    std::env::current_exe().ok()?.parent().map(|p| p.join("modules"))
+    std::env::current_exe()
+        .ok()?
+        .parent()
+        .map(|p| p.join("modules"))
 }
 
 /// Program Files from HKLM (writable by admins only), not from the environment.
@@ -180,14 +202,38 @@ const PAWNIO_MODULES_TAG: &str = "0.2.11";
 /// SHA-256 of every module file the app understands (the signed LGPL builds shipped in
 /// `installer\modules`). A downloaded file is only installed if it matches.
 const PAWNIO_MODULE_SHA256: [(&str, &str); 8] = [
-    ("AMDFamily0F.bin", "a6e11619e87a97820705a6523714f22d676ce44f902631833d4429b89d509d55"),
-    ("AMDFamily10.bin", "6443080b2968474ffbc38aa4356cc56f9664349fa4b917afdb33027d6bb50525"),
-    ("AMDFamily17.bin", "dae74615761b78bdf064dfb3e136252ddcc6fc727d88f14738d0e5800d427a91"),
-    ("COPYING", "1e7e6bae5a5bde32f1ae5a7c37a082d1ab03cf89354f7f936ac40be9e39a6531"),
-    ("DellSMM.bin", "15c32962fdef19258546ae4c232088d80957eeaa87996e9c2c1e6f85c04ca155"),
-    ("IntelMSR.bin", "30a5a302283de1e080dfee99e686eca91d7e53e911095cb91a320fb961f1ce12"),
-    ("LpcIO.bin", "b3896a1cab0d808fca31fe2ebcae045d59dac690da87b17c858bb8da357eb45e"),
-    ("ZhaoxinMSR.bin", "4b56103ca456517ec1a553731f425905e1df9b825db232a19dafcfd98c944b61"),
+    (
+        "AMDFamily0F.bin",
+        "a6e11619e87a97820705a6523714f22d676ce44f902631833d4429b89d509d55",
+    ),
+    (
+        "AMDFamily10.bin",
+        "6443080b2968474ffbc38aa4356cc56f9664349fa4b917afdb33027d6bb50525",
+    ),
+    (
+        "AMDFamily17.bin",
+        "dae74615761b78bdf064dfb3e136252ddcc6fc727d88f14738d0e5800d427a91",
+    ),
+    (
+        "COPYING",
+        "1e7e6bae5a5bde32f1ae5a7c37a082d1ab03cf89354f7f936ac40be9e39a6531",
+    ),
+    (
+        "DellSMM.bin",
+        "15c32962fdef19258546ae4c232088d80957eeaa87996e9c2c1e6f85c04ca155",
+    ),
+    (
+        "IntelMSR.bin",
+        "30a5a302283de1e080dfee99e686eca91d7e53e911095cb91a320fb961f1ce12",
+    ),
+    (
+        "LpcIO.bin",
+        "b3896a1cab0d808fca31fe2ebcae045d59dac690da87b17c858bb8da357eb45e",
+    ),
+    (
+        "ZhaoxinMSR.bin",
+        "4b56103ca456517ec1a553731f425905e1df9b825db232a19dafcfd98c944b61",
+    ),
 ];
 
 pub(crate) fn download_pawnio_modules() -> Result<ConsoleProcess, String> {
@@ -239,7 +285,15 @@ struct PawnLib {
     _lib: libloading::Library,
     open: unsafe extern "system" fn(*mut isize) -> Hr,
     load: unsafe extern "system" fn(isize, *const u8, usize) -> Hr,
-    exec: unsafe extern "system" fn(isize, *const u8, *const u64, usize, *mut u64, usize, *mut usize) -> Hr,
+    exec: unsafe extern "system" fn(
+        isize,
+        *const u8,
+        *const u64,
+        usize,
+        *mut u64,
+        usize,
+        *mut usize,
+    ) -> Hr,
     close: unsafe extern "system" fn(isize) -> Hr,
 }
 
@@ -295,14 +349,26 @@ impl PawnLib {
                 .get::<unsafe extern "system" fn(isize, *const u8, usize) -> Hr>(b"pawnio_load\0")
                 .map_err(|e| PawnErr::Failed(e.to_string()))?;
             let exec = *lib
-                .get::<unsafe extern "system" fn(isize, *const u8, *const u64, usize, *mut u64, usize, *mut usize) -> Hr>(
-                    b"pawnio_execute\0",
-                )
+                .get::<unsafe extern "system" fn(
+                    isize,
+                    *const u8,
+                    *const u64,
+                    usize,
+                    *mut u64,
+                    usize,
+                    *mut usize,
+                ) -> Hr>(b"pawnio_execute\0")
                 .map_err(|e| PawnErr::Failed(e.to_string()))?;
             let close = *lib
                 .get::<unsafe extern "system" fn(isize) -> Hr>(b"pawnio_close\0")
                 .map_err(|e| PawnErr::Failed(e.to_string()))?;
-            Ok(std::sync::Arc::new(Self { _lib: lib, open, load, exec, close }))
+            Ok(std::sync::Arc::new(Self {
+                _lib: lib,
+                open,
+                load,
+                exec,
+                close,
+            }))
         }
     }
 }
@@ -326,10 +392,18 @@ impl PawnModule {
                 let _ = (lib.close)(h);
                 return Err((hr, false));
             }
-            Ok(Self { lib: lib.clone(), handle: h })
+            Ok(Self {
+                lib: lib.clone(),
+                handle: h,
+            })
         }
     }
-    pub(crate) fn call(&self, name: &std::ffi::CStr, input: &[u64], out_cells: usize) -> Option<Vec<u64>> {
+    pub(crate) fn call(
+        &self,
+        name: &std::ffi::CStr,
+        input: &[u64],
+        out_cells: usize,
+    ) -> Option<Vec<u64>> {
         let mut out = vec![0u64; out_cells.max(1)];
         let mut ret = 0usize;
         let hr = unsafe {
@@ -383,14 +457,19 @@ pub(crate) struct AffinityGuard {
 impl AffinityGuard {
     pub(crate) fn new() -> Self {
         use windows::Win32::System::Threading::GetCurrentThread;
-        Self { thread: unsafe { GetCurrentThread() }, original: None }
+        Self {
+            thread: unsafe { GetCurrentThread() },
+            original: None,
+        }
     }
 
     /// Pins the thread to `lp` (`group * 64 + bit`, see `get_core_topology`). `false` when the
     /// move failed, in which case the thread may still be on the previous processor.
     pub(crate) fn pin(&mut self, lp: usize) -> bool {
         use windows::Win32::System::Threading::SetThreadGroupAffinity;
-        let Ok(group) = u16::try_from(lp / LOGICAL_PROCESSORS_PER_GROUP) else { return false };
+        let Ok(group) = u16::try_from(lp / LOGICAL_PROCESSORS_PER_GROUP) else {
+            return false;
+        };
         let target = GROUP_AFFINITY {
             Mask: 1usize << (lp % LOGICAL_PROCESSORS_PER_GROUP),
             Group: group,
@@ -429,9 +508,13 @@ pub(crate) fn module_search_dirs() -> Vec<std::path::PathBuf> {
 
 /// Loads PawnIO and opens one signed module by file name (shared by CPU and Dell readers).
 pub(crate) fn open_pawn_module(file: &str) -> Result<PawnModule, PawnErr> {
-    let blob_path = module_search_dirs().iter().map(|d| d.join(file)).find(|p| p.is_file());
+    let blob_path = module_search_dirs()
+        .iter()
+        .map(|d| d.join(file))
+        .find(|p| p.is_file());
     let lib = PawnLib::load()?;
-    let blob = std::fs::read(blob_path.ok_or(PawnErr::NoModule)?).map_err(|e| PawnErr::Failed(e.to_string()))?;
+    let blob = std::fs::read(blob_path.ok_or(PawnErr::NoModule)?)
+        .map_err(|e| PawnErr::Failed(e.to_string()))?;
     PawnModule::open(&lib, &blob).map_err(|(hr, at_open)| {
         if at_open && !is_elevated() {
             PawnErr::NeedAdmin
@@ -455,7 +538,10 @@ impl NamedMutexGuard {
 
     /// The ISA bus lock (Super I/O, and the ACPI methods that also touch it).
     pub(crate) fn isa_bus() -> Option<Self> {
-        Self::acquire(windows::core::w!("Global\\Access_ISABUS.HTP.Method"), ISA_MUTEX_WAIT_MS)
+        Self::acquire(
+            windows::core::w!("Global\\Access_ISABUS.HTP.Method"),
+            ISA_MUTEX_WAIT_MS,
+        )
     }
 
     /// `None` when the lock could not be taken: callers must skip the bus access that tick.
@@ -505,7 +591,8 @@ mod tests {
 
     #[test]
     fn module_download_stages_in_the_target_folder() {
-        let script = module_download_script(std::path::Path::new(r"C:\Program Files\HWFetch\modules"));
+        let script =
+            module_download_script(std::path::Path::new(r"C:\Program Files\HWFetch\modules"));
         assert!(script.contains("$t=Join-Path $d "));
         assert!(!script.contains("$env:TEMP"));
         assert!(TRUSTED_MODULES_ONLY.starts_with("$env:PSModulePath="));

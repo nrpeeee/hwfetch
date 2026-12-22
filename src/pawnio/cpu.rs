@@ -1,8 +1,12 @@
-use std::time::{Duration, Instant};
 use crate::native::CoreTopo;
-use crate::pawnio::{AffinityGuard, NamedMutexGuard, PawnErr, PawnModule, open_pawn_module, pinned};
-use hwfetch_core::decode::{amd_tctl_offset, k10_celsius, k8_celsius, max_f64, plausible_die, zen_celsius, zhaoxin_celsius};
+use crate::pawnio::{
+    AffinityGuard, NamedMutexGuard, PawnErr, PawnModule, open_pawn_module, pinned,
+};
+use hwfetch_core::decode::{
+    amd_tctl_offset, k8_celsius, k10_celsius, max_f64, plausible_die, zen_celsius, zhaoxin_celsius,
+};
 use hwfetch_core::thresholds::MAX_PLAUSIBLE_TEMP_C;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum CpuVendor {
@@ -119,7 +123,10 @@ impl CpuDirect {
     pub(crate) fn open(topo: &[CoreTopo], cpu_name: &str) -> Result<Self, PawnErr> {
         let kind = CpuKind::detect().ok_or(PawnErr::Unsupported)?;
         let module = open_pawn_module(kind.module_file())?;
-        let cores: Vec<usize> = topo.iter().filter_map(|c| c.threads.first().copied()).collect();
+        let cores: Vec<usize> = topo
+            .iter()
+            .filter_map(|c| c.threads.first().copied())
+            .collect();
         let mut d = Self {
             module,
             kind,
@@ -148,7 +155,9 @@ impl CpuDirect {
                 }
                 self.energy_unit = self.module.rdmsr(0x606).map(unit).unwrap_or(0.0);
             }
-            CpuKind::AmdZen => self.energy_unit = self.module.rdmsr(0xC001_0299).map(unit).unwrap_or(0.0),
+            CpuKind::AmdZen => {
+                self.energy_unit = self.module.rdmsr(0xC001_0299).map(unit).unwrap_or(0.0)
+            }
             CpuKind::AmdK10 | CpuKind::AmdK8 | CpuKind::Zhaoxin => {}
         }
     }
@@ -162,7 +171,8 @@ impl CpuDirect {
             return None;
         }
         let now = Instant::now();
-        let raw = pinned(self.topo.first().copied(), || self.module.rdmsr(msr)).flatten()? & 0xFFFF_FFFF;
+        let raw =
+            pinned(self.topo.first().copied(), || self.module.rdmsr(msr)).flatten()? & 0xFFFF_FFFF;
         let prev = self.prev_energy.replace((raw, now));
         let (praw, pt) = prev?;
         let dt = now.duration_since(pt).as_secs_f64();
@@ -175,15 +185,26 @@ impl CpuDirect {
         }
         let delta = raw.wrapping_sub(praw) & 0xFFFF_FFFF;
         let w = delta as f64 * self.energy_unit / dt;
-        (0.0..Self::MAX_PLAUSIBLE_PKG_POWER_W).contains(&w).then_some(w)
+        (0.0..Self::MAX_PLAUSIBLE_PKG_POWER_W)
+            .contains(&w)
+            .then_some(w)
     }
     pub(crate) fn read(&mut self) -> CpuDirectReading {
         let mut reading = match self.kind {
             CpuKind::IntelMsr => self.read_intel(),
             CpuKind::AmdZen => self.read_zen(),
-            CpuKind::AmdK10 => CpuDirectReading { pkg_temp: self.read_k10_temp(), ..Default::default() },
-            CpuKind::AmdK8 => CpuDirectReading { pkg_temp: self.read_k8_temp(), ..Default::default() },
-            CpuKind::Zhaoxin => CpuDirectReading { pkg_temp: self.read_zhaoxin_temp(), ..Default::default() },
+            CpuKind::AmdK10 => CpuDirectReading {
+                pkg_temp: self.read_k10_temp(),
+                ..Default::default()
+            },
+            CpuKind::AmdK8 => CpuDirectReading {
+                pkg_temp: self.read_k8_temp(),
+                ..Default::default()
+            },
+            CpuKind::Zhaoxin => CpuDirectReading {
+                pkg_temp: self.read_zhaoxin_temp(),
+                ..Default::default()
+            },
         };
         reading.pkg_temp = self.hold_pkg_temp(reading.pkg_temp);
         reading
@@ -272,12 +293,18 @@ impl CpuDirect {
             .filter(|&v| v != 0 && v != u32::MAX as u64)
             .map(|v| zen_celsius(v, self.tctl_offset))
             .and_then(plausible_die);
-        CpuDirectReading { pkg_temp, power_w: self.power(0xC001_029B), ..Default::default() }
+        CpuDirectReading {
+            pkg_temp,
+            power_w: self.power(0xC001_029B),
+            ..Default::default()
+        }
     }
 
     fn read_k10_temp(&self) -> Option<f64> {
         let _g = NamedMutexGuard::pci()?;
-        let misc = self.module.call(c"ioctl_read_miscctl", &[0, K10_MISC_CTL_TEMP_OFFSET], 1);
+        let misc = self
+            .module
+            .call(c"ioctl_read_miscctl", &[0, K10_MISC_CTL_TEMP_OFFSET], 1);
         misc.and_then(|o| k10_celsius(o[0])).or_else(|| {
             self.module
                 .call(c"ioctl_read_smu", &[K10_SMU_TEMP_REG], 1)
@@ -294,7 +321,10 @@ impl CpuDirect {
     }
 
     fn read_zhaoxin_temp(&self) -> Option<f64> {
-        let raw = pinned(self.topo.first().copied(), || self.module.rdmsr(ZHAOXIN_TEMP_MSR)).flatten()?;
+        let raw = pinned(self.topo.first().copied(), || {
+            self.module.rdmsr(ZHAOXIN_TEMP_MSR)
+        })
+        .flatten()?;
         zhaoxin_celsius(raw)
     }
 }

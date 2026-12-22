@@ -31,7 +31,9 @@ impl VendorSensor {
 
     pub(crate) fn kind(self) -> SensorKind {
         match self {
-            VendorSensor::CpuTemp | VendorSensor::GpuTemp | VendorSensor::SystemTemp => SensorKind::Temp,
+            VendorSensor::CpuTemp | VendorSensor::GpuTemp | VendorSensor::SystemTemp => {
+                SensorKind::Temp
+            }
             VendorSensor::CpuFan | VendorSensor::GpuFan => SensorKind::Fan,
         }
     }
@@ -46,7 +48,10 @@ pub(crate) struct VendorReading {
 
 /// The value of `sensor` in `readings`, if that source reported it.
 pub(crate) fn vendor_value(readings: &[VendorReading], sensor: VendorSensor) -> Option<f64> {
-    readings.iter().find(|r| r.sensor == sensor).map(|r| r.value)
+    readings
+        .iter()
+        .find(|r| r.sensor == sensor)
+        .map(|r| r.value)
 }
 
 /// An OEM reader (Acer WMI, Dell SMM, ...) that yields plausible readings or a reason why not.

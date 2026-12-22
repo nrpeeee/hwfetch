@@ -77,7 +77,12 @@ impl Report {
         self.0
             .into_iter()
             .filter(|(_, rows)| !rows.is_empty())
-            .map(|(id, rows)| Arc::new(InfoSection { name: id.display().to_string(), rows }))
+            .map(|(id, rows)| {
+                Arc::new(InfoSection {
+                    name: id.display().to_string(),
+                    rows,
+                })
+            })
             .collect()
     }
 }
@@ -153,7 +158,10 @@ fn finish(report: Report, facts: Facts) -> StaticInfo {
         disk_used_pct: facts.disk_used_pct,
         rated_ghz: facts.rated_ghz,
         hostname: facts.hostname,
-        subtitle: facts.machine.or(facts.board).unwrap_or_else(|| DEFAULT_SUBTITLE.into()),
+        subtitle: facts
+            .machine
+            .or(facts.board)
+            .unwrap_or_else(|| DEFAULT_SUBTITLE.into()),
         disks: facts.disks,
         disk_indices: facts.disk_indices,
         is_portable: facts.is_portable,
@@ -166,16 +174,28 @@ const WINDOWS_VERSION_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion
 
 /// Edition, version and build from the registry (no WMI round trip needed).
 fn read_windows(report: &mut Report, facts: &mut Facts) {
-    let Ok(key) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(WINDOWS_VERSION_KEY) else { return };
-    let text = |name: &str| key.get_value::<String, _>(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let Ok(key) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(WINDOWS_VERSION_KEY) else {
+        return;
+    };
+    let text = |name: &str| {
+        key.get_value::<String, _>(name)
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
     let build_number = text("CurrentBuildNumber").unwrap_or_default();
     let build = match key.get_value::<u32, _>("UBR") {
         Ok(ubr) if !build_number.is_empty() => format!("{build_number}.{ubr}"),
         _ => build_number.clone(),
     };
-    let name = windows_product_name(&text("ProductName").unwrap_or_default(), build_number.parse().unwrap_or(0));
+    let name = windows_product_name(
+        &text("ProductName").unwrap_or_default(),
+        build_number.parse().unwrap_or(0),
+    );
     // DisplayVersion ("24H2") replaced ReleaseId ("2009") in 20H2.
-    let version = text("DisplayVersion").or_else(|| text("ReleaseId")).unwrap_or_default();
+    let version = text("DisplayVersion")
+        .or_else(|| text("ReleaseId"))
+        .unwrap_or_default();
     let version_row = match (version.is_empty(), build.is_empty()) {
         (false, false) => Some(format!("{version} (build {build})")),
         (false, true) => Some(version.clone()),
@@ -184,13 +204,21 @@ fn read_windows(report: &mut Report, facts: &mut Facts) {
     };
     report.push(SYS, "Windows", (!name.is_empty()).then(|| name.clone()));
     report.push(SYS, "Version", version_row);
-    facts.os = OsInfo { name, version, build };
+    facts.os = OsInfo {
+        name,
+        version,
+        build,
+    };
 }
 
 /// Marks the machine portable when any enclosure reports a laptop-type chassis.
 fn read_enclosure(cim: &WMIConnection, facts: &mut Facts) {
-    let Ok(enclosures) = cim.query::<Win32SystemEnclosure>() else { return };
-    let portable = enclosures.iter().any(|e| is_portable_chassis(e.chassis_types.as_deref().unwrap_or(&[])));
+    let Ok(enclosures) = cim.query::<Win32SystemEnclosure>() else {
+        return;
+    };
+    let portable = enclosures
+        .iter()
+        .any(|e| is_portable_chassis(e.chassis_types.as_deref().unwrap_or(&[])));
     facts.is_portable |= portable;
 }
 
@@ -200,11 +228,15 @@ fn first<T: DeserializeOwned>(cim: &WMIConnection) -> Option<T> {
 }
 
 fn read_computer_system(cim: &WMIConnection, report: &mut Report, facts: &mut Facts) {
-    let Some(cs) = first::<Win32ComputerSystem>(cim) else { return };
+    let Some(cs) = first::<Win32ComputerSystem>(cim) else {
+        return;
+    };
     if let Some(n) = clean_str(cs.name.clone()) {
         facts.hostname = n;
     }
-    facts.vendor_hint.push_str(cs.manufacturer.as_deref().unwrap_or(""));
+    facts
+        .vendor_hint
+        .push_str(cs.manufacturer.as_deref().unwrap_or(""));
     facts.hypervisor = cs.hypervisor_present;
     facts.is_portable |= cs.pc_system_type == Some(PC_SYSTEM_TYPE_MOBILE);
     facts.machine = join_clean(cs.manufacturer.clone(), cs.model.clone());
@@ -214,9 +246,13 @@ fn read_computer_system(cim: &WMIConnection, report: &mut Report, facts: &mut Fa
 }
 
 fn read_baseboard(cim: &WMIConnection, report: &mut Report, facts: &mut Facts) {
-    let Some(bb) = first::<Win32BaseBoard>(cim) else { return };
+    let Some(bb) = first::<Win32BaseBoard>(cim) else {
+        return;
+    };
     facts.vendor_hint.push(' ');
-    facts.vendor_hint.push_str(bb.manufacturer.as_deref().unwrap_or(""));
+    facts
+        .vendor_hint
+        .push_str(bb.manufacturer.as_deref().unwrap_or(""));
     facts.board = join_clean(bb.manufacturer.clone(), bb.product.clone());
     facts.spec.board = facts.board.clone();
     report.push(BOARD, "Board", facts.board.clone());
@@ -224,7 +260,9 @@ fn read_baseboard(cim: &WMIConnection, report: &mut Report, facts: &mut Facts) {
 }
 
 fn read_bios(cim: &WMIConnection, report: &mut Report, facts: &mut Facts) {
-    let Some(b) = first::<Win32Bios>(cim) else { return };
+    let Some(b) = first::<Win32Bios>(cim) else {
+        return;
+    };
     // The calendar date only (no time zone shift), written the way the user's Windows region does.
     let date = b.release_date.as_ref().and_then(|d| {
         let ymd = d.0.format("%Y %m %d").to_string();
@@ -242,28 +280,50 @@ fn read_bios(cim: &WMIConnection, report: &mut Report, facts: &mut Facts) {
 }
 
 fn read_processor(cim: &WMIConnection, report: &mut Report, facts: &mut Facts) {
-    let Some(cpu) = first::<Win32Processor>(cim) else { return };
+    let Some(cpu) = first::<Win32Processor>(cim) else {
+        return;
+    };
     facts.virt_firmware = cpu.virtualization_firmware_enabled;
     let name = clean_str(cpu.name);
     facts.spec.cpu_name = name.clone().unwrap_or_default();
     report.push(CPU, "Name", name);
     if let Some(mhz) = cpu.max_clock_speed.filter(|&m| m > 0) {
         facts.rated_ghz = (mhz as f32 / 1000.0).max(MIN_RATED_GHZ);
-        report.push(CPU, "Rated Clock", Some(format!("{:.2} GHz", facts.rated_ghz)));
+        report.push(
+            CPU,
+            "Rated Clock",
+            Some(format!("{:.2} GHz", facts.rated_ghz)),
+        );
     }
     if let (Some(cores), Some(threads)) = (cpu.number_of_cores, cpu.number_of_logical_processors) {
-        report.push(CPU, "Cores / Threads", Some(format!("{cores} cores / {threads} threads")));
+        report.push(
+            CPU,
+            "Cores / Threads",
+            Some(format!("{cores} cores / {threads} threads")),
+        );
     }
     report.push(CPU, "Socket", clean_str(cpu.socket_designation));
-    report.push(CPU, "L2 Cache", cpu.l2_cache_size.filter(|&k| k > 0).map(fmt_kb));
-    report.push(CPU, "L3 Cache", cpu.l3_cache_size.filter(|&k| k > 0).map(fmt_kb));
+    report.push(
+        CPU,
+        "L2 Cache",
+        cpu.l2_cache_size.filter(|&k| k > 0).map(fmt_kb),
+    );
+    report.push(
+        CPU,
+        "L3 Cache",
+        cpu.l3_cache_size.filter(|&k| k > 0).map(fmt_kb),
+    );
 }
 
 fn read_graphics(cim: &WMIConnection, report: &mut Report, facts: &mut Facts) {
-    let Ok(gpus) = cim.query::<Win32VideoController>() else { return };
+    let Ok(gpus) = cim.query::<Win32VideoController>() else {
+        return;
+    };
     let mut first_integrated = None;
     for gpu in gpus {
-        let Some(name) = clean_str(gpu.name) else { continue };
+        let Some(name) = clean_str(gpu.name) else {
+            continue;
+        };
         if IGNORED_ADAPTERS.iter().any(|w| name.contains(w)) {
             continue;
         }
@@ -312,12 +372,18 @@ fn gib(bytes: u64) -> f64 {
 }
 
 fn read_memory(cim: &WMIConnection, report: &mut Report, facts: &mut Facts) {
-    let Ok(mods) = cim.query::<Win32PhysicalMemory>() else { return };
+    let Ok(mods) = cim.query::<Win32PhysicalMemory>() else {
+        return;
+    };
     if mods.is_empty() {
         return;
     }
     // Slot 0 may be empty on laptops: take the first populated module that reports a type.
-    let raw_type = mods.iter().filter_map(|m| m.smbios_memory_type).find(|&t| t != 0).unwrap_or(0);
+    let raw_type = mods
+        .iter()
+        .filter_map(|m| m.smbios_memory_type)
+        .find(|&t| t != 0)
+        .unwrap_or(0);
     let mtype = memory_type_name(raw_type);
     push_memory_summary(report, &mods, &mtype, &mut facts.spec);
     for (i, m) in mods.iter().enumerate() {
@@ -326,7 +392,12 @@ fn read_memory(cim: &WMIConnection, report: &mut Report, facts: &mut Facts) {
 }
 
 /// Type, total size, module count, speeds, profile and voltage.
-fn push_memory_summary(report: &mut Report, mods: &[Win32PhysicalMemory], mtype: &str, spec: &mut SpecSummary) {
+fn push_memory_summary(
+    report: &mut Report,
+    mods: &[Win32PhysicalMemory],
+    mtype: &str,
+    spec: &mut SpecSummary,
+) {
     let total: u64 = mods.iter().filter_map(|m| m.capacity).sum();
     let positive_max = |f: fn(&Win32PhysicalMemory) -> Option<u32>| {
         mods.iter().filter_map(f).filter(|&v| v > 0).max()
@@ -339,13 +410,21 @@ fn push_memory_summary(report: &mut Report, mods: &[Win32PhysicalMemory], mtype:
     report.push(MEM, "Type", Some(mtype.to_string()));
     report.push(MEM, "Size", Some(format!("{:.0} GB", gib(total))));
     report.push(MEM, "Modules", Some(mods.len().to_string()));
-    report.push(MEM, "Speed (configured)", configured.map(|v| fmt_mem_speed(mtype, v)));
+    report.push(
+        MEM,
+        "Speed (configured)",
+        configured.map(|v| fmt_mem_speed(mtype, v)),
+    );
     report.push(MEM, "Speed (rated)", rated.map(|v| fmt_mem_speed(mtype, v)));
     if let (Some(c), Some(r)) = (configured, rated) {
         report.push(MEM, "Profile", Some(speed_profile(c, r).to_string()));
     }
     let voltage = positive_max(|m| m.configured_voltage);
-    report.push(MEM, "Voltage", voltage.map(|mv| format!("{:.2} V", mv as f64 / 1000.0)));
+    report.push(
+        MEM,
+        "Voltage",
+        voltage.map(|mv| format!("{:.2} V", mv as f64 / 1000.0)),
+    );
 }
 
 fn speed_profile(configured: u32, rated: u32) -> &'static str {
@@ -364,19 +443,31 @@ fn push_memory_module(report: &mut Report, number: usize, m: &Win32PhysicalMemor
         None => format!("{gb:.0} GB"),
     };
     report.push(MEM, &format!("Module {number}"), Some(head));
-    report.push(MEM, "", join_clean(m.manufacturer.clone(), m.part_number.clone()));
+    report.push(
+        MEM,
+        "",
+        join_clean(m.manufacturer.clone(), m.part_number.clone()),
+    );
 }
 
 fn read_physical_disks(cim: &WMIConnection, report: &mut Report, facts: &mut Facts) {
-    let Ok(mut drives) = cim.query::<Win32DiskDrive>() else { return };
+    let Ok(mut drives) = cim.query::<Win32DiskDrive>() else {
+        return;
+    };
     drives.sort_by_key(|d| d.index.unwrap_or(u32::MAX));
     for d in drives {
-        let Some(model) = clean_str(d.model) else { continue };
+        let Some(model) = clean_str(d.model) else {
+            continue;
+        };
         let size_bytes = d.size.unwrap_or(0);
         let gb = size_bytes as f64 / BYTES_PER_GB;
         let index = d.index.unwrap_or(facts.disks.len() as u32);
         // An empty card reader reports no size: show the model alone, not "0GB".
-        let text = if size_bytes > 0 { format!("{model}, {}", fmt_capacity(gb)) } else { model.clone() };
+        let text = if size_bytes > 0 {
+            format!("{model}, {}", fmt_capacity(gb))
+        } else {
+            model.clone()
+        };
         report.push(DISK, &format!("Disk {index}"), Some(text));
         facts.disk_indices.push(index);
         facts.disks.push((model, gb));
@@ -384,20 +475,31 @@ fn read_physical_disks(cim: &WMIConnection, report: &mut Report, facts: &mut Fac
 }
 
 fn read_system_drive(cim: &WMIConnection, report: &mut Report, facts: &mut Facts) {
-    let Ok(disks) = cim.query::<Win32LogicalDisk>() else { return };
-    let sys_drive = system_drive();
-    let Some(d) = disks
-        .into_iter()
-        .find(|d| d.device_id.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(&sys_drive)))
-    else {
+    let Ok(disks) = cim.query::<Win32LogicalDisk>() else {
         return;
     };
-    let (Some(size), Some(free)) = (d.size, d.free_space) else { return };
-    let Some((used_gb, total_gb, used_pct)) = drive_usage(size, free) else { return };
+    let sys_drive = system_drive();
+    let Some(d) = disks.into_iter().find(|d| {
+        d.device_id
+            .as_deref()
+            .is_some_and(|id| id.eq_ignore_ascii_case(&sys_drive))
+    }) else {
+        return;
+    };
+    let (Some(size), Some(free)) = (d.size, d.free_space) else {
+        return;
+    };
+    let Some((used_gb, total_gb, used_pct)) = drive_usage(size, free) else {
+        return;
+    };
     facts.disk_used_gb = used_gb;
     facts.disk_total_gb = total_gb;
     facts.disk_used_pct = used_pct;
-    report.push(DISK, &system_drive_row_label(&sys_drive), Some(drive_usage_text(used_gb, total_gb)));
+    report.push(
+        DISK,
+        &system_drive_row_label(&sys_drive),
+        Some(drive_usage_text(used_gb, total_gb)),
+    );
 }
 
 /// (used GiB, total GiB, used %) of a drive of `size` bytes with `free` bytes free.
@@ -406,8 +508,14 @@ pub(crate) fn drive_usage(size: u64, free: u64) -> Option<(f64, f64, u8)> {
         return None;
     }
     let used = size.saturating_sub(free);
-    let pct = ((used as f64 / size as f64) * 100.0).round().clamp(0.0, 100.0) as u8;
-    Some((used as f64 / BYTES_PER_GIB, size as f64 / BYTES_PER_GIB, pct))
+    let pct = ((used as f64 / size as f64) * 100.0)
+        .round()
+        .clamp(0.0, 100.0) as u8;
+    Some((
+        used as f64 / BYTES_PER_GIB,
+        size as f64 / BYTES_PER_GIB,
+        pct,
+    ))
 }
 
 /// Value of the Storage section's system drive row.
@@ -424,7 +532,11 @@ pub(crate) fn system_drive_row_label(drive: &str) -> String {
 
 fn read_firmware(report: &mut Report, facts: &mut Facts) {
     read_boot_mode(report, &mut facts.spec);
-    report.push(FW, "Virtualization", virtualization_text(facts).map(String::from));
+    report.push(
+        FW,
+        "Virtualization",
+        virtualization_text(facts).map(String::from),
+    );
     report.push(FW, "TPM", read_tpm());
 }
 
@@ -450,7 +562,11 @@ fn virtualization_text(facts: &Facts) -> Option<&'static str> {
         return Some("Enabled (a hypervisor is running)");
     }
     facts.virt_firmware.map(|enabled| {
-        if enabled { "Enabled in firmware" } else { "Disabled in firmware" }
+        if enabled {
+            "Enabled in firmware"
+        } else {
+            "Disabled in firmware"
+        }
     })
 }
 
@@ -459,14 +575,20 @@ fn read_tpm() -> Option<String> {
     let tpm = first::<Win32Tpm>(&con)?;
     let versions = tpm.spec_version.unwrap_or_default();
     let spec = versions.split(',').next().unwrap_or("").trim().to_string();
-    Some(if spec.is_empty() { "Present".to_string() } else { format!("Present, spec {spec}") })
+    Some(if spec.is_empty() {
+        "Present".to_string()
+    } else {
+        format!("Present, spec {spec}")
+    })
 }
 
 // ---------- root\WMI: thermal zones + vendor classes ----------
 
 /// Adds the "Vendor Classes" row. The ACPI thermal zones are live values, read by the collector.
 fn read_wmi_root(report: &mut Report, vendor_hint: &str) {
-    let Ok(root) = WMIConnection::with_namespace_path(WMI_ROOT_NAMESPACE) else { return };
+    let Ok(root) = WMIConnection::with_namespace_path(WMI_ROOT_NAMESPACE) else {
+        return;
+    };
     report.push(FW, "Vendor Classes", vendor_classes(&root, vendor_hint));
 }
 
@@ -477,7 +599,9 @@ fn vendor_classes(root: &WMIConnection, vendor_hint: &str) -> Option<String> {
         .map(|p| format!("__CLASS LIKE '%{p}%'"))
         .collect::<Vec<_>>()
         .join(" OR ");
-    let objects = root.exec_query(format!("SELECT * FROM meta_class WHERE {cond}")).ok()?;
+    let objects = root
+        .exec_query(format!("SELECT * FROM meta_class WHERE {cond}"))
+        .ok()?;
     let mut found: Vec<String> = objects
         .filter_map(|o| o.ok())
         .filter_map(|o| o.class().ok())

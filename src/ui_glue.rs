@@ -63,13 +63,17 @@ impl UiModels {
         let mem = ui.global::<MemoryState>();
         mem.set_stats(ModelRc::from(self.mem_stats.clone()));
         mem.set_rows(ModelRc::from(self.mem_rows.clone()));
-        ui.global::<BoardState>().set_rows(ModelRc::from(self.board_rows.clone()));
+        ui.global::<BoardState>()
+            .set_rows(ModelRc::from(self.board_rows.clone()));
         let cpu = ui.global::<CpuState>();
         cpu.set_stats(ModelRc::from(self.cpu_stats.clone()));
         cpu.set_cores(ModelRc::from(self.cores.clone()));
-        ui.global::<GpuState>().set_stats(ModelRc::from(self.gpu_stats.clone()));
-        ui.global::<StorageState>().set_drives(ModelRc::from(self.drives.clone()));
-        ui.global::<NetworkState>().set_rows(ModelRc::from(self.net_rows.clone()));
+        ui.global::<GpuState>()
+            .set_stats(ModelRc::from(self.gpu_stats.clone()));
+        ui.global::<StorageState>()
+            .set_drives(ModelRc::from(self.drives.clone()));
+        ui.global::<NetworkState>()
+            .set_rows(ModelRc::from(self.net_rows.clone()));
         let extras = ui.global::<ExtrasState>();
         extras.set_system(ModelRc::from(self.extra_system.clone()));
         extras.set_battery(ModelRc::from(self.extra_battery.clone()));
@@ -119,9 +123,9 @@ pub(crate) fn sync_rows<T: Clone + PartialEq + 'static>(model: &Rc<VecModel<T>>,
 pub(crate) fn sync_sections(model: &Rc<VecModel<SectionS>>, new: Vec<(String, Vec<RowS>)>) {
     let same_shape = model.row_count() == new.len()
         && new.iter().enumerate().all(|(i, (name, rows))| {
-            model
-                .row_data(i)
-                .is_some_and(|s| s.name.as_str() == name.as_str() && s.rows.row_count() == rows.len())
+            model.row_data(i).is_some_and(|s| {
+                s.name.as_str() == name.as_str() && s.rows.row_count() == rows.len()
+            })
         });
     if same_shape {
         for (i, (_, rows)) in new.into_iter().enumerate() {
@@ -235,7 +239,13 @@ pub(crate) fn temp_stat(label: &str, c: Option<f64>) -> StatS {
     match c {
         Some(c) => {
             let (v, u) = temp_parts(c);
-            stat(label, Some(v), &u, (c as f32 - TEMP_BAR_MIN_C) / (TEMP_BAR_MAX_C - TEMP_BAR_MIN_C), c >= HOT_TEMP_C)
+            stat(
+                label,
+                Some(v),
+                &u,
+                (c as f32 - TEMP_BAR_MIN_C) / (TEMP_BAR_MAX_C - TEMP_BAR_MIN_C),
+                c >= HOT_TEMP_C,
+            )
         }
         None => stat(label, None, "", 0.0, false),
     }
@@ -294,7 +304,14 @@ pub(crate) fn format_export(snap: &TelemetrySnapshot) -> String {
     }
     out.push_str(&format!("\r\nUptime: {}", fmt_uptime(snap.uptime_secs)));
     for (i, d) in snap.displays.iter().enumerate() {
-        out.push_str(&format!("\r\nDisplay {}: {} x {} @ {} Hz{}", i + 1, d.width, d.height, d.hz, if d.primary { " (primary)" } else { "" }));
+        out.push_str(&format!(
+            "\r\nDisplay {}: {} x {} @ {} Hz{}",
+            i + 1,
+            d.width,
+            d.height,
+            d.hz,
+            if d.primary { " (primary)" } else { "" }
+        ));
     }
     if let Some(b) = &snap.battery {
         out.push_str(&format!("\r\nBattery: {}", battery_summary(b)));
@@ -355,7 +372,7 @@ pub(crate) fn copy_to_clipboard(text: &str) -> Result<(), String> {
 /// The real Desktop folder (follows OneDrive folder backup / relocated folders).
 fn desktop_dir() -> Option<std::path::PathBuf> {
     use windows::Win32::System::Com::CoTaskMemFree;
-    use windows::Win32::UI::Shell::{FOLDERID_Desktop, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    use windows::Win32::UI::Shell::{FOLDERID_Desktop, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
     unsafe {
         let raw = SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None).ok()?;
         let path = raw.to_string().ok();
@@ -424,9 +441,16 @@ pub(crate) fn save_report(hostname: &str, text: &str) -> std::io::Result<std::pa
             format!("{stem} ({copy}).txt")
         };
         let path = base.join(name);
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
             Ok(mut file) => {
-                if let Err(e) = file.write_all(text.as_bytes()).and_then(|()| file.sync_all()) {
+                if let Err(e) = file
+                    .write_all(text.as_bytes())
+                    .and_then(|()| file.sync_all())
+                {
                     drop(file);
                     let _ = std::fs::remove_file(&path);
                     return Err(e);
@@ -437,7 +461,9 @@ pub(crate) fn save_report(hostname: &str, text: &str) -> std::io::Result<std::pa
             Err(e) => return Err(e),
         }
     }
-    Err(std::io::Error::other("too many saved copies on the Desktop"))
+    Err(std::io::Error::other(
+        "too many saved copies on the Desktop",
+    ))
 }
 
 /// Vendor prefixes our own readers put in front of a sensor label.
@@ -561,12 +587,20 @@ pub(crate) fn apply_details(st: &mut UiState) {
                 row("Average clock", format!("{:.2} GHz", snap.avg_ghz)),
                 row("Peak core clock", format!("{:.2} GHz", snap.max_ghz)),
                 row("Temperature", some(live.cpu_temp, &fmt_temp)),
-                row("Package power", some(live.cpu_power, &|v| format!("{v:.1} W"))),
-                row("Core voltage", some(live.cpu_volt, &|v| format!("{v:.3} V"))),
+                row(
+                    "Package power",
+                    some(live.cpu_power, &|v| format!("{v:.1} W")),
+                ),
+                row(
+                    "Core voltage",
+                    some(live.cpu_volt, &|v| format!("{v:.3} V")),
+                ),
                 row("Fan", some(live.cpu_fan, &|v| format!("{v:.0} RPM"))),
                 row(
                     "Processes",
-                    snap.processes.map(|p| p.to_string()).unwrap_or_else(|| "—".into()),
+                    snap.processes
+                        .map(|p| p.to_string())
+                        .unwrap_or_else(|| "—".into()),
                 ),
             ],
         ));
@@ -577,7 +611,10 @@ pub(crate) fn apply_details(st: &mut UiState) {
             vec![
                 row("Load", some(live.gpu_load, &|v| format!("{v:.0} %"))),
                 row("Temperature", some(live.gpu_temp, &fmt_temp)),
-                row("Core clock", some(live.gpu_clock, &|v| format!("{v:.0} MHz"))),
+                row(
+                    "Core clock",
+                    some(live.gpu_clock, &|v| format!("{v:.0} MHz")),
+                ),
                 row("Power", some(live.gpu_power, &|v| format!("{v:.1} W"))),
                 row(
                     "VRAM",
@@ -645,7 +682,10 @@ mod tests {
 
     #[test]
     fn history_graphs_span_sixty_seconds() {
-        assert_eq!(collector::LOOP_INTERVAL * HISTORY_LEN as u32, Duration::from_secs(60));
+        assert_eq!(
+            collector::LOOP_INTERVAL * HISTORY_LEN as u32,
+            Duration::from_secs(60)
+        );
         let mut h = VecDeque::from(vec![0.0; HISTORY_LEN]);
         push_hist(&mut h, 1.0);
         assert_eq!((h.len(), h.back()), (HISTORY_LEN, Some(&1.0)));

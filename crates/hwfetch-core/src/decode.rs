@@ -13,14 +13,21 @@ pub fn plausible_die(t: f64) -> Option<f64> {
 
 /// Celsius -> the unit shown in the UI: `(number text, unit text)`.
 pub fn display_temp(celsius: f64, fahrenheit: bool) -> (String, &'static str) {
-    let (val, unit) = if fahrenheit { (celsius * 9.0 / 5.0 + 32.0, "°F") } else { (celsius, "°C") };
+    let (val, unit) = if fahrenheit {
+        (celsius * 9.0 / 5.0 + 32.0, "°F")
+    } else {
+        (celsius, "°C")
+    };
     let clean = if val.round() == 0.0 { 0.0 } else { val };
     (format!("{clean:.0}"), unit)
 }
 
 /// Largest finite value of an iterator, `None` when it has none.
 pub fn max_f64(values: impl IntoIterator<Item = f64>) -> Option<f64> {
-    values.into_iter().filter(|v| v.is_finite()).fold(None, |best, v| Some(best.map_or(v, |b| b.max(v))))
+    values
+        .into_iter()
+        .filter(|v| v.is_finite())
+        .fold(None, |best, v| Some(best.map_or(v, |b| b.max(v))))
 }
 
 // ACPI thermal zones report tenths of a kelvin.
@@ -49,7 +56,11 @@ const AMD_SHIFTED_RANGE_BIAS_C: f64 = 49.0;
 fn amd_cur_temp(v: u64, range_sel_bit: u64) -> f64 {
     let c = ((v >> 21) & 0x7FF) as f64 * 0.125;
     let shifted = v & range_sel_bit != 0 || v & AMD_TJ_SEL_MASK == AMD_TJ_SEL_MASK;
-    if shifted { c - AMD_SHIFTED_RANGE_BIAS_C } else { c }
+    if shifted {
+        c - AMD_SHIFTED_RANGE_BIAS_C
+    } else {
+        c
+    }
 }
 
 /// Zen: SMN `THM_TCON_CUR_TMP`.
@@ -78,8 +89,14 @@ fn contains_model_token(haystack: &str, token: &str) -> bool {
     while let Some(rel) = haystack[start..].find(token) {
         let idx = start + rel;
         let end = idx + token.len();
-        let prev_ok = haystack[..idx].chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric());
-        let next_ok = haystack[end..].chars().next().is_none_or(|c| !c.is_ascii_alphanumeric());
+        let prev_ok = haystack[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
+        let next_ok = haystack[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
         if prev_ok && next_ok {
             return true;
         }
@@ -94,7 +111,9 @@ pub fn amd_tctl_offset(cpu_name: &str) -> f64 {
     let has = |l: &[&str]| l.iter().any(|m| contains_model_token(&n, m));
     if has(&["1600X", "1700X", "1800X"]) {
         20.0
-    } else if has(&["1950X", "1920X", "1900X", "2920X", "2950X", "2970WX", "2990WX"]) {
+    } else if has(&[
+        "1950X", "1920X", "1900X", "2920X", "2950X", "2970WX", "2990WX",
+    ]) {
         27.0
     } else if has(&["2700X", "2600X"]) {
         10.0
@@ -200,7 +219,11 @@ pub fn aggregate_gpu(
     }
     adapters
         .into_values()
-        .max_by(|a, b| a.0.round().total_cmp(&b.0.round()).then(a.1.total_cmp(&b.1)))
+        .max_by(|a, b| {
+            a.0.round()
+                .total_cmp(&b.0.round())
+                .then(a.1.total_cmp(&b.1))
+        })
         .map(|(load, vram)| (load.clamp(0.0, 100.0), vram))
 }
 
@@ -256,11 +279,23 @@ impl SioFamily {
 pub const NUVOTON_ID_MASK: u16 = 0xFFF8;
 
 const fn nuvoton(name: &'static str, fans: usize) -> SioChip {
-    SioChip { family: SioFamily::Nuvoton, name, temps: 0, fans, alt_sixth_fan: false }
+    SioChip {
+        family: SioFamily::Nuvoton,
+        name,
+        temps: 0,
+        fans,
+        alt_sixth_fan: false,
+    }
 }
 
 const fn ite(name: &'static str, temps: usize, fans: usize, alt_sixth_fan: bool) -> SioChip {
-    SioChip { family: SioFamily::Ite, name, temps, fans, alt_sixth_fan }
+    SioChip {
+        family: SioFamily::Ite,
+        name,
+        temps,
+        fans,
+        alt_sixth_fan,
+    }
 }
 
 /// Nuvoton chip ID (revision bits masked off) -> chip. Only the NCT6779+ register layout is
@@ -396,13 +431,18 @@ pub fn fmt_uptime(secs: u64) -> String {
 /// A duration as "2h 14m" or "14m" (battery time left).
 pub fn fmt_hours_minutes(secs: u64) -> String {
     let (hours, minutes) = (secs / 3_600, secs / 60 % 60);
-    if hours == 0 { format!("{minutes}m") } else { format!("{hours}h {minutes}m") }
+    if hours == 0 {
+        format!("{minutes}m")
+    } else {
+        format!("{hours}h {minutes}m")
+    }
 }
 
 /// Battery health: full-charge capacity as a percentage of the design capacity. `None` when
 /// either is unknown. Can exceed 100 on a new battery; capped at 100 for display.
 pub fn battery_health_pct(full_mwh: u32, design_mwh: u32) -> Option<f64> {
-    (full_mwh > 0 && design_mwh > 0).then(|| (f64::from(full_mwh) / f64::from(design_mwh) * 100.0).min(100.0))
+    (full_mwh > 0 && design_mwh > 0)
+        .then(|| (f64::from(full_mwh) / f64::from(design_mwh) * 100.0).min(100.0))
 }
 
 // ---------- machine classification ----------
@@ -426,7 +466,11 @@ pub fn powershell_encoded_command(script: &str) -> String {
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
         let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
         for i in 0..4 {
             if i <= chunk.len() {
@@ -532,10 +576,16 @@ mod tests {
 
     #[test]
     fn tctl_offsets_match_the_known_models() {
-        assert_eq!(amd_tctl_offset("AMD Ryzen 7 1700X Eight-Core Processor"), 20.0);
+        assert_eq!(
+            amd_tctl_offset("AMD Ryzen 7 1700X Eight-Core Processor"),
+            20.0
+        );
         assert_eq!(amd_tctl_offset("AMD Ryzen 7 2700X"), 10.0);
         for model in ["2920X", "2950X", "2970WX", "2990WX"] {
-            assert_eq!(amd_tctl_offset(&format!("AMD Ryzen Threadripper {model} Processor")), 27.0);
+            assert_eq!(
+                amd_tctl_offset(&format!("AMD Ryzen Threadripper {model} Processor")),
+                27.0
+            );
         }
         assert_eq!(amd_tctl_offset("AMD Ryzen Threadripper 1950X"), 27.0);
         assert_eq!(amd_tctl_offset("AMD Ryzen 7 9800X3D 8-Core Processor"), 0.0);
@@ -565,8 +615,14 @@ mod tests {
 
     #[test]
     fn cpu_names_are_shortened() {
-        assert_eq!(short_cpu("AMD Ryzen 7 9800X3D 8-Core Processor"), "AMD Ryzen 7 9800X3D");
-        assert_eq!(short_cpu("Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz"), "Intel(R) Core(TM) i7-9700K");
+        assert_eq!(
+            short_cpu("AMD Ryzen 7 9800X3D 8-Core Processor"),
+            "AMD Ryzen 7 9800X3D"
+        );
+        assert_eq!(
+            short_cpu("Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz"),
+            "Intel(R) Core(TM) i7-9700K"
+        );
     }
     #[test]
     fn super_io_chip_tables_match_known_ids() {
@@ -655,9 +711,18 @@ mod tests {
 
     #[test]
     fn windows_11_is_named_by_build_number() {
-        assert_eq!(windows_product_name("Windows 10 Pro", 26100), "Windows 11 Pro");
-        assert_eq!(windows_product_name("Windows 10 Home", 19045), "Windows 10 Home");
-        assert_eq!(windows_product_name("Windows Server 2022 Standard", 20348), "Windows Server 2022 Standard");
+        assert_eq!(
+            windows_product_name("Windows 10 Pro", 26100),
+            "Windows 11 Pro"
+        );
+        assert_eq!(
+            windows_product_name("Windows 10 Home", 19045),
+            "Windows 10 Home"
+        );
+        assert_eq!(
+            windows_product_name("Windows Server 2022 Standard", 20348),
+            "Windows Server 2022 Standard"
+        );
     }
 
     #[test]

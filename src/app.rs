@@ -38,7 +38,8 @@ impl UiState {
 pub fn run() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
     let tab_names: Vec<SharedString> = TAB_NAMES.iter().map(|s| SharedString::from(*s)).collect();
-    ui.global::<ShellState>().set_tab_names(ModelRc::new(VecModel::from(tab_names)));
+    ui.global::<ShellState>()
+        .set_tab_names(ModelRc::new(VecModel::from(tab_names)));
 
     let st: Shared = Rc::new(RefCell::new(UiState::new()));
     st.borrow().models.bind(&ui);
@@ -67,7 +68,11 @@ const TITLE_BAR_RETRY: Duration = Duration::from_millis(16);
 /// Recolors the title bar as soon as the native window exists (the winit backend creates it
 /// after the event loop starts, so the first attempts can find nothing yet).
 fn style_title_bar(weak: slint::Weak<AppWindow>, attempts_left: u32) {
-    let delay = if attempts_left == TITLE_BAR_ATTEMPTS { Duration::ZERO } else { TITLE_BAR_RETRY };
+    let delay = if attempts_left == TITLE_BAR_ATTEMPTS {
+        Duration::ZERO
+    } else {
+        TITLE_BAR_RETRY
+    };
     Timer::single_shot(delay, move || {
         let Some(ui) = weak.upgrade() else { return };
         if !titlebar::style(ui.window()) && attempts_left > 1 {
@@ -142,7 +147,10 @@ fn register_view_change(ui: &AppWindow, st: &Shared, weak: &slint::Weak<AppWindo
 /// Text of the details section currently shown under name.
 fn shown_section_text(st: &Shared, name: &str) -> Option<String> {
     let s = st.borrow();
-    s.shown.iter().find(|(n, _)| n.as_str() == name).map(|(_, t)| t.clone())
+    s.shown
+        .iter()
+        .find(|(n, _)| n.as_str() == name)
+        .map(|(_, t)| t.clone())
 }
 
 fn register_copy(ui: &AppWindow, st: &Shared, weak: &slint::Weak<AppWindow>) {
@@ -151,7 +159,10 @@ fn register_copy(ui: &AppWindow, st: &Shared, weak: &slint::Weak<AppWindow>) {
         move |name| {
             let text = shown_section_text(&st, name.as_str());
             if let (Some(text), Some(ui)) = (text, weak.upgrade()) {
-                let msg = copy_result_message(copy_to_clipboard(&text), format!("Copied {}", name.as_str()));
+                let msg = copy_result_message(
+                    copy_to_clipboard(&text),
+                    format!("Copied {}", name.as_str()),
+                );
                 show_toast(&ui, &st, msg, TOAST_SHORT);
             }
         }
@@ -221,7 +232,12 @@ fn register_sensor_action(ui: &AppWindow, st: &Shared, weak: &slint::Weak<AppWin
                     } else {
                         let _ = weak.upgrade_in_event_loop(|ui| {
                             if let Some(st) = UI_STATE.with(|cell| cell.borrow().clone()) {
-                                show_toast(&ui, &st, "Admin prompt was cancelled".into(), TOAST_SHORT);
+                                show_toast(
+                                    &ui,
+                                    &st,
+                                    "Admin prompt was cancelled".into(),
+                                    TOAST_SHORT,
+                                );
                             }
                         });
                     }
@@ -271,8 +287,16 @@ fn ingest_snapshot(s: &mut UiState, next: TelemetrySnapshot, captured_at: Instan
         .unwrap_or(0.0)
         .min(MAX_INTEGRATION_SECS);
     s.last_snap = Some(captured_at);
-    let tx = if next.net_tx_bps.is_finite() { next.net_tx_bps.max(0.0) } else { 0.0 };
-    let rx = if next.net_rx_bps.is_finite() { next.net_rx_bps.max(0.0) } else { 0.0 };
+    let tx = if next.net_tx_bps.is_finite() {
+        next.net_tx_bps.max(0.0)
+    } else {
+        0.0
+    };
+    let rx = if next.net_rx_bps.is_finite() {
+        next.net_rx_bps.max(0.0)
+    } else {
+        0.0
+    };
     s.up_total += tx * dt;
     s.down_total += rx * dt;
     push_hist(&mut s.clock_hist, next.avg_ghz);
@@ -328,7 +352,9 @@ fn start_collector(st: &Shared, weak: &slint::Weak<AppWindow>) -> CollectorHandl
 }
 
 fn deliver_snapshot(ui: &AppWindow, snapshot: TelemetrySnapshot, captured_at: Instant) {
-    let Some(st) = UI_STATE.with(|cell| cell.borrow().clone()) else { return };
+    let Some(st) = UI_STATE.with(|cell| cell.borrow().clone()) else {
+        return;
+    };
     ingest_snapshot(&mut st.borrow_mut(), snapshot, captured_at);
     apply(ui, &mut st.borrow_mut());
 }

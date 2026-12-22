@@ -46,12 +46,18 @@ struct Every {
 
 impl Every {
     fn new(period: Duration) -> Self {
-        Self { period, next: Instant::now() }
+        Self {
+            period,
+            next: Instant::now(),
+        }
     }
 
     /// Like `new`, but the first run is deferred so slow probes do not all fire on tick 0.
     fn after(period: Duration, delay: Duration) -> Self {
-        Self { period, next: Instant::now() + delay }
+        Self {
+            period,
+            next: Instant::now() + delay,
+        }
     }
 
     fn due(&mut self) -> bool {
@@ -78,7 +84,6 @@ const DELL_MAX_FAILED_POLLS: u32 = 10;
 
 const WMI_ROOT_NAMESPACE: &str = r"root\WMI";
 
-
 /// How long closing the app waits for the collector to finish its tick and release the hardware.
 /// Bounded, so a hung WMI or driver call cannot keep the process alive.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -102,7 +107,9 @@ impl Drop for CollectorHandle {
 
 /// Spawns the collector thread. Every snapshot is handed to `deliver`; the thread stops when
 /// `deliver` returns `false` (the window is gone) or the returned handle is dropped.
-pub fn spawn_collector(mut deliver: impl FnMut(TelemetrySnapshot) -> bool + Send + 'static) -> CollectorHandle {
+pub fn spawn_collector(
+    mut deliver: impl FnMut(TelemetrySnapshot) -> bool + Send + 'static,
+) -> CollectorHandle {
     let (stop, stopped) = mpsc::channel::<()>();
     let (done_tx, done) = mpsc::channel::<()>();
     thread::spawn(move || {
@@ -120,7 +127,10 @@ pub fn spawn_collector(mut deliver: impl FnMut(TelemetrySnapshot) -> bool + Send
             wait = LOOP_INTERVAL.saturating_sub(started.elapsed());
         }
     });
-    CollectorHandle { stop: Some(stop), done }
+    CollectorHandle {
+        stop: Some(stop),
+        done,
+    }
 }
 
 /// Everything the collector needs between ticks.
@@ -180,7 +190,8 @@ struct BatteryLink {
 
 impl BatteryLink {
     fn new() -> Self {
-        let wmi = power_status().and_then(|_| WMIConnection::with_namespace_path(WMI_ROOT_NAMESPACE).ok());
+        let wmi = power_status()
+            .and_then(|_| WMIConnection::with_namespace_path(WMI_ROOT_NAMESPACE).ok());
         Self {
             wmi,
             refresh: Every::new(BATTERY_REFRESH_PERIOD),
@@ -199,7 +210,11 @@ impl BatteryLink {
             return None;
         };
         if self.capacity_refresh.due() {
-            self.health_pct = self.wmi.as_ref().and_then(read_battery_health).or(self.health_pct);
+            self.health_pct = self
+                .wmi
+                .as_ref()
+                .and_then(read_battery_health)
+                .or(self.health_pct);
         }
         let info = BatteryInfo {
             percent: status.percent,
@@ -235,8 +250,18 @@ fn read_battery_rate(con: &WMIConnection) -> Option<f64> {
 
 /// Full-charge vs design capacity summed over all batteries.
 fn read_battery_health(con: &WMIConnection) -> Option<f64> {
-    let full: u32 = con.query::<BatteryFullChargedCapacityWmi>().ok()?.iter().filter_map(|b| b.full_charged_capacity).sum();
-    let design: u32 = con.query::<BatteryStaticDataWmi>().ok()?.iter().filter_map(|b| b.designed_capacity).sum();
+    let full: u32 = con
+        .query::<BatteryFullChargedCapacityWmi>()
+        .ok()?
+        .iter()
+        .filter_map(|b| b.full_charged_capacity)
+        .sum();
+    let design: u32 = con
+        .query::<BatteryStaticDataWmi>()
+        .ok()?
+        .iter()
+        .filter_map(|b| b.designed_capacity)
+        .sum();
     battery_health_pct(full, design)
 }
 
@@ -248,7 +273,9 @@ fn fan_readings(
     dell: Option<&[VendorReading]>,
     acer: Option<&[VendorReading]>,
 ) -> Vec<FanReading> {
-    let board = superio.into_iter().flat_map(|r| r.fans.iter().map(|f| (f.label.clone(), f.rpm)));
+    let board = superio
+        .into_iter()
+        .flat_map(|r| r.fans.iter().map(|f| (f.label.clone(), f.rpm)));
     let vendor = dell
         .into_iter()
         .chain(acer)
@@ -271,17 +298,25 @@ struct AcpiZones {
 
 impl AcpiZones {
     fn new() -> Option<Self> {
-        WMIConnection::with_namespace_path(WMI_ROOT_NAMESPACE).ok().map(|con| Self { con })
+        WMIConnection::with_namespace_path(WMI_ROOT_NAMESPACE)
+            .ok()
+            .map(|con| Self { con })
     }
 
     /// Every plausible zone as (name, deg C); empty when the query fails (it often needs admin).
     fn read(&self) -> Vec<(String, f64)> {
-        let Ok(zones) = self.con.query::<AcpiThermalZone>() else { return Vec::new() };
+        let Ok(zones) = self.con.query::<AcpiThermalZone>() else {
+            return Vec::new();
+        };
         zones
             .into_iter()
             .filter_map(|z| {
                 let celsius = acpi_zone_celsius(z.current_temperature?)?;
-                Some((z.instance_name.unwrap_or_else(|| ACPI_ZONE_FALLBACK_NAME.into()), celsius))
+                Some((
+                    z.instance_name
+                        .unwrap_or_else(|| ACPI_ZONE_FALLBACK_NAME.into()),
+                    celsius,
+                ))
             })
             .collect()
     }
@@ -332,7 +367,11 @@ impl DellLink {
         }
         // A failed read (e.g. a busy ISA bus) is `None`, so the caller can keep the last values.
         let readings = self.reader.as_ref()?.read_sensors().ok();
-        self.failed_polls = if readings.is_some() { 0 } else { self.failed_polls + 1 };
+        self.failed_polls = if readings.is_some() {
+            0
+        } else {
+            self.failed_polls + 1
+        };
         if self.failed_polls >= DELL_MAX_FAILED_POLLS {
             // Driver gone or module no longer answering: reopen through the rate-limited path.
             self.reader = None;
@@ -458,7 +497,10 @@ impl DirectLink {
             match CpuDirect::open(topo, cpu_name) {
                 Ok(d) => {
                     self.reader = Some(d);
-                    self.state = CpuSensorState { text: DIRECT_OK_TEXT.into(), action: SensorAction::None };
+                    self.state = CpuSensorState {
+                        text: DIRECT_OK_TEXT.into(),
+                        action: SensorAction::None,
+                    };
                 }
                 Err(e) => {
                     self.gave_up = !e.is_retryable();
@@ -479,7 +521,10 @@ impl DirectLink {
             self.reader = None;
             self.empty_reads = 0;
             self.last_attempt = Some(Instant::now());
-            self.state = CpuSensorState { text: DIRECT_LOST_TEXT.into(), action: SensorAction::None };
+            self.state = CpuSensorState {
+                text: DIRECT_LOST_TEXT.into(),
+                action: SensorAction::None,
+            };
             return None;
         }
         Some(reading)
@@ -509,7 +554,10 @@ fn read_cpu_name() -> String {
 }
 
 fn row(label: impl Into<String>, val: String) -> InfoRow {
-    InfoRow { label: label.into(), val }
+    InfoRow {
+        label: label.into(),
+        val,
+    }
 }
 
 impl Collector {
@@ -540,7 +588,11 @@ impl Collector {
             local_ip: local_ipv4(),
             nvml: open_nvml(),
             drive_cache: Vec::new(),
-            drive_probes: info.disk_indices.iter().map(|&i| DriveTempProbe::new(i)).collect(),
+            drive_probes: info
+                .disk_indices
+                .iter()
+                .map(|&i| DriveTempProbe::new(i))
+                .collect(),
             dell,
             dell_cache: None,
             dell_fresh_at: None,
@@ -577,7 +629,10 @@ impl Collector {
 
     fn sample_pdh(&mut self, want_gpu: bool) -> PdhSample {
         let (topo, hybrid) = (&self.topo, self.has_hybrid);
-        self.pdh.as_mut().map(|p| p.sample(topo, hybrid, want_gpu)).unwrap_or_default()
+        self.pdh
+            .as_mut()
+            .map(|p| p.sample(topo, hybrid, want_gpu))
+            .unwrap_or_default()
     }
 
     fn refresh_local_ip(&mut self) {
@@ -615,7 +670,10 @@ impl Collector {
                     self.superio_cache = Some(reading);
                     self.superio_fresh_at = Some(Instant::now());
                 }
-                None if self.superio_fresh_at.is_none_or(|t| t.elapsed() >= SUPERIO_STALE_AFTER) => {
+                None if self
+                    .superio_fresh_at
+                    .is_none_or(|t| t.elapsed() >= SUPERIO_STALE_AFTER) =>
+                {
                     self.superio_cache = None;
                 }
                 None => {}
@@ -632,7 +690,10 @@ impl Collector {
                     self.dell_cache = Some(readings);
                     self.dell_fresh_at = Some(Instant::now());
                 }
-                None if self.dell_fresh_at.is_none_or(|t| t.elapsed() >= DELL_STALE_AFTER) => {
+                None if self
+                    .dell_fresh_at
+                    .is_none_or(|t| t.elapsed() >= DELL_STALE_AFTER) =>
+                {
                     self.dell_cache = None;
                 }
                 None => {}
@@ -656,7 +717,9 @@ impl Collector {
             return;
         }
         let drive = system_drive();
-        let Some(usage) = disk_space(&format!("{drive}\\")).and_then(|(size, free)| drive_usage(size, free)) else {
+        let Some(usage) =
+            disk_space(&format!("{drive}\\")).and_then(|(size, free)| drive_usage(size, free))
+        else {
             return;
         };
         self.disk_usage = usage;
@@ -708,7 +771,10 @@ impl Collector {
 
     /// Sensors-tab rows for the ACPI thermal zones (live, from the last query).
     fn acpi_rows(&self) -> Vec<InfoRow> {
-        self.acpi_cache.iter().map(|(name, c)| row(name.clone(), fmt_temp(*c))).collect()
+        self.acpi_cache
+            .iter()
+            .map(|(name, c)| row(name.clone(), fmt_temp(*c)))
+            .collect()
     }
 
     fn refresh_drive_cache(&mut self) {
@@ -752,7 +818,8 @@ impl Collector {
         rows.extend(self.dell_rows());
         rows.extend(self.acer_rows());
         rows.extend(self.drive_cache.iter().filter_map(|d| {
-            d.temp_c.map(|t| row(format!("{} temp", d.name), fmt_temp(t)))
+            d.temp_c
+                .map(|t| row(format!("{} temp", d.name), fmt_temp(t)))
         }));
         rows
     }
@@ -768,10 +835,23 @@ impl Collector {
         if !self.superio.chips.is_empty() {
             rows.push(row("Super I/O chip", self.superio.chips.join(", ")));
         }
-        rows.extend(self.superio.notes.iter().map(|n| row("Super I/O", n.clone())));
+        rows.extend(
+            self.superio
+                .notes
+                .iter()
+                .map(|n| row("Super I/O", n.clone())),
+        );
         if let Some(r) = &self.superio_cache {
-            rows.extend(r.temps.iter().map(|t| row(t.label.clone(), fmt_temp(t.celsius))));
-            rows.extend(r.fans.iter().map(|f| row(f.label.clone(), fmt_sensor(SensorKind::Fan, f.rpm))));
+            rows.extend(
+                r.temps
+                    .iter()
+                    .map(|t| row(t.label.clone(), fmt_temp(t.celsius))),
+            );
+            rows.extend(
+                r.fans
+                    .iter()
+                    .map(|f| row(f.label.clone(), fmt_sensor(SensorKind::Fan, f.rpm))),
+            );
         }
         rows
     }
@@ -792,7 +872,12 @@ impl Collector {
         match &self.acer_cache {
             Some(Ok(list)) => list
                 .iter()
-                .map(|r| row(format!("{} (Acer WMI)", r.sensor.label()), fmt_sensor(r.sensor.kind(), r.value)))
+                .map(|r| {
+                    row(
+                        format!("{} (Acer WMI)", r.sensor.label()),
+                        fmt_sensor(r.sensor.kind(), r.value),
+                    )
+                })
                 .collect(),
             Some(Err(e)) => vec![row("Acer WMI", friendly_wmi_err(e))],
             None => Vec::new(),
@@ -815,7 +900,11 @@ impl Collector {
             Some(Ok(list)) => Some(list.as_slice()),
             _ => None,
         };
-        let fans = fan_readings(self.superio_cache.as_ref(), self.dell_cache.as_deref(), acer_ok);
+        let fans = fan_readings(
+            self.superio_cache.as_ref(),
+            self.dell_cache.as_deref(),
+            acer_ok,
+        );
         if self.display_refresh.due() {
             self.displays = displays();
         }
@@ -859,7 +948,9 @@ impl Collector {
     /// Report-only lines: facts worth having in a bug report that are not worth screen space.
     fn export_notes(&self) -> Vec<InfoRow> {
         match self.superio.skipped {
-            Some(SuperIoSkip::Laptop) => vec![row("Super I/O", SuperIoSkip::Laptop.text().to_string())],
+            Some(SuperIoSkip::Laptop) => {
+                vec![row("Super I/O", SuperIoSkip::Laptop.text().to_string())]
+            }
             _ => Vec::new(),
         }
     }
@@ -868,7 +959,10 @@ impl Collector {
     fn sections_with(&self, sensors: InfoSection) -> Vec<Arc<InfoSection>> {
         // Static sections are shared (cheap Arc clones), only the live section is new each tick.
         let mut sections = self.info.sections.clone();
-        let at = sections.iter().position(|s| s.name == SectionId::Firmware.display()).unwrap_or(sections.len());
+        let at = sections
+            .iter()
+            .position(|s| s.name == SectionId::Firmware.display())
+            .unwrap_or(sections.len());
         sections.insert(at, Arc::new(sensors));
         sections
     }
@@ -879,7 +973,10 @@ impl Collector {
 fn apply_gpu(live: &mut LiveSensors, gpu: Option<&GpuNative>) {
     let Some(g) = gpu else { return };
     live.gpu_load = Some(g.load.clamp(0.0, 100.0));
-    live.gpu_temp = g.temp.filter(|t| *t > 0.0 && *t < MAX_PLAUSIBLE_TEMP_C).or(live.gpu_temp);
+    live.gpu_temp = g
+        .temp
+        .filter(|t| *t > 0.0 && *t < MAX_PLAUSIBLE_TEMP_C)
+        .or(live.gpu_temp);
     if g.clock > 0.0 {
         live.gpu_clock = Some(g.clock);
     }
@@ -903,9 +1000,17 @@ fn apply_pdh_gpu(live: &mut LiveSensors, ps: &PdhSample) {
 /// family wires to the CPU_FAN header.
 fn apply_superio(live: &mut LiveSensors, reading: Option<&SuperIoReading>) {
     let Some(r) = reading else { return };
-    let temp_for = |role: SioTempRole| r.temps.iter().find(|t| t.role == Some(role)).map(|t| t.celsius);
+    let temp_for = |role: SioTempRole| {
+        r.temps
+            .iter()
+            .find(|t| t.role == Some(role))
+            .map(|t| t.celsius)
+    };
     live.board_temp = live.board_temp.or(temp_for(SioTempRole::System));
-    live.cpu_temp = live.cpu_temp.or(temp_for(SioTempRole::CpuPackage)).or(temp_for(SioTempRole::CpuSocket));
+    live.cpu_temp = live
+        .cpu_temp
+        .or(temp_for(SioTempRole::CpuPackage))
+        .or(temp_for(SioTempRole::CpuSocket));
     let cpu_fan = r.fans.iter().find(|f| f.is_cpu).map(|f| f.rpm);
     live.cpu_fan = live.cpu_fan.or(cpu_fan);
 }
@@ -924,7 +1029,12 @@ fn apply_vendor_fallbacks(live: &mut LiveSensors, readings: &[VendorReading]) {
 fn dell_reading_rows(readings: &[VendorReading]) -> Vec<InfoRow> {
     readings
         .iter()
-        .map(|r| row(format!("Dell SMM {}", r.sensor.label()), fmt_sensor(r.sensor.kind(), r.value)))
+        .map(|r| {
+            row(
+                format!("Dell SMM {}", r.sensor.label()),
+                fmt_sensor(r.sensor.kind(), r.value),
+            )
+        })
         .collect()
 }
 
@@ -959,7 +1069,10 @@ fn gpu_rows(g: &GpuNative) -> Vec<InfoRow> {
         row("GPU Package power", fmt_sensor(SensorKind::Power, g.power)),
         row("GPU Core clock", fmt_sensor(SensorKind::Clock, g.clock)),
         row("GPU Load", fmt_sensor(SensorKind::Load, g.load)),
-        row("GPU VRAM", format!("{:.0} / {:.0} MB", g.vram_used_mb, g.vram_total_mb)),
+        row(
+            "GPU VRAM",
+            format!("{:.0} / {:.0} MB", g.vram_used_mb, g.vram_total_mb),
+        ),
     ];
     temp.into_iter().chain(rest).collect()
 }

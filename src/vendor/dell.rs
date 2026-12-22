@@ -63,25 +63,48 @@ impl DellSmm {
     pub(crate) fn open() -> Result<Self, PawnErr> {
         let module = open_pawn_module("DellSMM.bin")?;
         // Held across the whole discovery (the per-query locks inside `query` are re-entrant).
-        let _bus = NamedMutexGuard::isa_bus().ok_or_else(|| PawnErr::Failed("ISA bus busy".into()))?;
-        let mut d =
-            Self { module, cpu_sensor: None, gpu_sensor: None, cpu_fan: None, gpu_fan: None, fan_multiplier: 1.0 };
+        let _bus =
+            NamedMutexGuard::isa_bus().ok_or_else(|| PawnErr::Failed("ISA bus busy".into()))?;
+        let mut d = Self {
+            module,
+            cpu_sensor: None,
+            gpu_sensor: None,
+            cpu_fan: None,
+            gpu_fan: None,
+            fan_multiplier: 1.0,
+        };
 
         let temp_types: [Option<u64>; DELL_MAX_TEMP_SENSORS as usize] =
             std::array::from_fn(|i| d.query(DELL_SMM_GET_TEMP_TYPE, i as u64).map(|t| t & 0xFF));
-        d.cpu_sensor = temp_types.iter().position(|&t| t == Some(DELL_TEMP_TYPE_CPU)).map(|i| i as u64);
-        d.gpu_sensor = temp_types.iter().position(|&t| t == Some(DELL_TEMP_TYPE_GPU)).map(|i| i as u64);
+        d.cpu_sensor = temp_types
+            .iter()
+            .position(|&t| t == Some(DELL_TEMP_TYPE_CPU))
+            .map(|i| i as u64);
+        d.gpu_sensor = temp_types
+            .iter()
+            .position(|&t| t == Some(DELL_TEMP_TYPE_GPU))
+            .map(|i| i as u64);
 
         // With no fan detected, no later poll issues a fan call either.
         let model = product_name();
         if dell_fan_calls_are_safe(&model) {
             let fan_types: [Option<u64>; DELL_MAX_FANS as usize] =
                 std::array::from_fn(|i| d.query(DELL_SMM_GET_FAN_TYPE, i as u64).map(|t| t & 0xFF));
-            d.cpu_fan = fan_types.iter().position(|&t| t == Some(DELL_FAN_TYPE_CPU)).map(|i| i as u64);
-            d.gpu_fan = fan_types.iter().position(|&t| t == Some(DELL_FAN_TYPE_GPU)).map(|i| i as u64);
+            d.cpu_fan = fan_types
+                .iter()
+                .position(|&t| t == Some(DELL_FAN_TYPE_CPU))
+                .map(|i| i as u64);
+            d.gpu_fan = fan_types
+                .iter()
+                .position(|&t| t == Some(DELL_FAN_TYPE_GPU))
+                .map(|i| i as u64);
         }
 
-        if d.cpu_sensor.is_none() && d.gpu_sensor.is_none() && d.cpu_fan.is_none() && d.gpu_fan.is_none() {
+        if d.cpu_sensor.is_none()
+            && d.gpu_sensor.is_none()
+            && d.cpu_fan.is_none()
+            && d.gpu_fan.is_none()
+        {
             return Err(PawnErr::Unsupported);
         }
 
@@ -119,7 +142,9 @@ impl DellSmm {
         }
         let _bus = NamedMutexGuard::isa_bus()?;
         // input order: eax, ecx, edx, ebx, esi, edi
-        let out = self.module.call(c"ioctl_query_smm", &[command, 0, 0, index, 0, 0], 6)?;
+        let out = self
+            .module
+            .call(c"ioctl_query_smm", &[command, 0, 0, index, 0, 0], 6)?;
         let eax = out[0] & 0xFFFF_FFFF;
         (eax != 0xFFFF_FFFF && (eax & 0xFFFF) != DELL_SMM_INVALID).then_some(eax)
     }
