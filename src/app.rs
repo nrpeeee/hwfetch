@@ -192,13 +192,39 @@ fn run_sensor_action(action: SensorAction) -> Option<(String, Option<ConsoleProc
         SensorAction::None | SensorAction::RelaunchAdmin => None,
         SensorAction::InstallDriver => Some(started(
             install_pawnio_driver(),
-            "Installing PawnIO — restart the app when it finishes",
+            "Installing PawnIO — sensors connect automatically",
         )),
         SensorAction::DownloadModules => Some(started(
             download_pawnio_modules(),
             "Downloading modules (approve the admin prompt) — sensors connect automatically",
         )),
     }
+}
+
+/// What to tell the user once the helper console has closed; `None` when there is nothing certain
+/// to say (no exit code, or the user closed the window).
+fn finished_message(action: SensorAction, exit_code: Option<u32>) -> Option<&'static str> {
+    const STATUS_CONTROL_C_EXIT: u32 = 0xC000_013A;
+    match (action, exit_code?) {
+        (_, STATUS_CONTROL_C_EXIT) => None,
+        (SensorAction::InstallDriver, 0) => Some("PawnIO installed — connecting sensors"),
+        (SensorAction::InstallDriver, EXIT_NO_WINGET) => {
+            Some("winget not found — get PawnIO from pawnio.eu")
+        }
+        (SensorAction::InstallDriver, _) => Some("PawnIO was not installed"),
+        (SensorAction::DownloadModules, 0) => Some("Modules installed — connecting sensors"),
+        (SensorAction::DownloadModules, _) => Some("Module download failed"),
+        (SensorAction::None | SensorAction::RelaunchAdmin, _) => None,
+    }
+}
+
+/// Shows a short toast from a worker thread.
+fn toast_from_thread(weak: &slint::Weak<AppWindow>, msg: String) {
+    let _ = weak.upgrade_in_event_loop(move |ui| {
+        if let Some(st) = UI_STATE.with(|cell| cell.borrow().clone()) {
+            show_toast(&ui, &st, msg, TOAST_SHORT);
+        }
+    });
 }
 
 fn register_sensor_action(ui: &AppWindow, st: &Shared, weak: &slint::Weak<AppWindow>) {
@@ -230,27 +256,14 @@ fn register_sensor_action(ui: &AppWindow, st: &Shared, weak: &slint::Weak<AppWin
                             let _ = slint::quit_event_loop();
                         });
                     } else {
-                        let _ = weak.upgrade_in_event_loop(|ui| {
-                            if let Some(st) = UI_STATE.with(|cell| cell.borrow().clone()) {
-                                show_toast(
-                                    &ui,
-                                    &st,
-                                    "Admin prompt was cancelled".into(),
-                                    TOAST_SHORT,
-                                );
-                            }
-                        });
+                        toast_from_thread(&weak, "Admin prompt was cancelled".into());
                     }
                     return;
                 }
                 if let Some((msg, process)) = run_sensor_action(action) {
-                    let _ = weak.upgrade_in_event_loop(move |ui| {
-                        if let Some(st) = UI_STATE.with(|cell| cell.borrow().clone()) {
-                            show_toast(&ui, &st, msg, TOAST_SHORT);
-                        }
-                    });
-                    if let Some(process) = process {
-                        process.wait();
+                    toast_from_thread(&weak, msg);
+                    if let Some(msg) = process.and_then(|p| finished_message(action, p.wait())) {
+                        toast_from_thread(&weak, msg.into());
                     }
                 }
             });

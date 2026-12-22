@@ -1,6 +1,6 @@
 use crate::native::CoreTopo;
 use crate::pawnio::{
-    AffinityGuard, NamedMutexGuard, PawnErr, PawnModule, open_pawn_module, pinned,
+    AffinityGuard, BusLockError, NamedMutexGuard, PawnErr, PawnModule, open_pawn_module, pinned,
 };
 use hwfetch_core::decode::{
     amd_tctl_offset, k8_celsius, k10_celsius, max_f64, plausible_die, zen_celsius, zhaoxin_celsius,
@@ -70,6 +70,8 @@ pub(crate) struct CpuDirect {
     core_sweep: CoreSweep,
     /// Last good package temperature, reused briefly when a read is skipped (PCI bus busy).
     last_pkg_temp: Option<(f64, Instant)>,
+    /// Why the last temperature read could not take the PCI bus lock, if it could not.
+    lock_error: std::cell::Cell<Option<BusLockError>>,
 }
 
 /// How long a package temperature stays valid when the next reads are skipped. The PCI lock
@@ -138,6 +140,7 @@ impl CpuDirect {
             reads: 0,
             core_sweep: CoreSweep::default(),
             last_pkg_temp: None,
+            lock_error: std::cell::Cell::new(None),
         };
         d.probe_static_limits();
         Ok(d)
@@ -285,8 +288,20 @@ impl CpuDirect {
         }
     }
 
+    /// Takes the PCI bus lock and remembers why it could not.
+    fn pci_lock(&self) -> Option<NamedMutexGuard> {
+        let lock = NamedMutexGuard::pci();
+        self.lock_error.set(lock.as_ref().err().copied());
+        lock.ok()
+    }
+
+    pub(crate) fn lock_error(&self) -> Option<BusLockError> {
+        self.lock_error.get()
+    }
+
     fn read_zen(&mut self) -> CpuDirectReading {
-        let t = NamedMutexGuard::pci()
+        let t = self
+            .pci_lock()
             .and_then(|_g| self.module.call(c"ioctl_read_smn", &[0x0005_9800], 1))
             .map(|o| o[0]);
         let pkg_temp = t
@@ -301,7 +316,7 @@ impl CpuDirect {
     }
 
     fn read_k10_temp(&self) -> Option<f64> {
-        let _g = NamedMutexGuard::pci()?;
+        let _g = self.pci_lock()?;
         let misc = self
             .module
             .call(c"ioctl_read_miscctl", &[0, K10_MISC_CTL_TEMP_OFFSET], 1);
@@ -313,7 +328,7 @@ impl CpuDirect {
     }
 
     fn read_k8_temp(&self) -> Option<f64> {
-        let _g = NamedMutexGuard::pci()?;
+        let _g = self.pci_lock()?;
         let per_core = (0..2u64)
             .filter_map(|core| self.module.call(c"ioctl_get_thermtrip", &[0, core], 1))
             .filter_map(|o| k8_celsius(o[0]));

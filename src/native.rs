@@ -218,14 +218,15 @@ pub(crate) fn local_ipv4() -> String {
 }
 
 // ---------- driver-free native sensors ----------
+/// A value the driver did not report is `None`, never 0, so other sources can fill the gap.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct GpuNative {
-    pub(crate) load: f64,
+    pub(crate) load: Option<f64>,
     pub(crate) temp: Option<f64>,
-    pub(crate) clock: f64,
-    pub(crate) power: f64,
-    pub(crate) vram_used_mb: f64,
-    pub(crate) vram_total_mb: f64,
+    pub(crate) clock: Option<f64>,
+    pub(crate) power: Option<f64>,
+    /// (used, total)
+    pub(crate) vram_mb: Option<(f64, f64)>,
 }
 
 /// `%SystemRoot%\System32`, from the API rather than from the environment.
@@ -271,9 +272,9 @@ pub(crate) fn open_nvml() -> Option<nvml_wrapper::Nvml> {
 pub(crate) fn read_nvml(nvml: &nvml_wrapper::Nvml) -> Option<GpuNative> {
     use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor};
     let dev = nvml.device_by_index(0).ok()?;
-    let mem = dev.memory_info().ok();
+    const MIB: f64 = 1_048_576.0;
     Some(GpuNative {
-        load: dev.utilization_rates().map(|u| u.gpu as f64).unwrap_or(0.0),
+        load: dev.utilization_rates().ok().map(|u| f64::from(u.gpu)),
         temp: dev
             .temperature(TemperatureSensor::Gpu)
             .ok()
@@ -281,20 +282,19 @@ pub(crate) fn read_nvml(nvml: &nvml_wrapper::Nvml) -> Option<GpuNative> {
             .filter(|t| *t > 0.0 && *t < MAX_PLAUSIBLE_TEMP_C),
         clock: dev
             .clock_info(Clock::Graphics)
-            .map(|c| c as f64)
-            .unwrap_or(0.0),
+            .ok()
+            .map(f64::from)
+            .filter(|c| *c > 0.0),
         power: dev
             .power_usage()
-            .map(|mw| mw as f64 / 1000.0)
-            .unwrap_or(0.0),
-        vram_used_mb: mem
-            .as_ref()
-            .map(|m| m.used as f64 / 1_048_576.0)
-            .unwrap_or(0.0),
-        vram_total_mb: mem
-            .as_ref()
-            .map(|m| m.total as f64 / 1_048_576.0)
-            .unwrap_or(0.0),
+            .ok()
+            .map(|mw| f64::from(mw) / 1000.0)
+            .filter(|w| *w > 0.0),
+        vram_mb: dev
+            .memory_info()
+            .ok()
+            .filter(|m| m.total > 0)
+            .map(|m| (m.used as f64 / MIB, m.total as f64 / MIB)),
     })
 }
 

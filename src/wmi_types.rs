@@ -68,17 +68,6 @@ pub(crate) struct Win32Tpm {
 }
 
 #[derive(Deserialize)]
-#[serde(rename = "Win32_LogicalDisk")]
-pub(crate) struct Win32LogicalDisk {
-    #[serde(rename = "DeviceID")]
-    pub(crate) device_id: Option<String>,
-    #[serde(rename = "Size")]
-    pub(crate) size: Option<u64>,
-    #[serde(rename = "FreeSpace")]
-    pub(crate) free_space: Option<u64>,
-}
-
-#[derive(Deserialize)]
 #[serde(rename = "Win32_DiskDrive")]
 pub(crate) struct Win32DiskDrive {
     #[serde(rename = "Model")]

@@ -17,7 +17,14 @@ pub(crate) enum PawnErr {
     NoModule,
     NeedAdmin,
     Unsupported,
+    BusLock(BusLockError),
     Failed(String),
+}
+
+impl From<BusLockError> for PawnErr {
+    fn from(e: BusLockError) -> Self {
+        PawnErr::BusLock(e)
+    }
 }
 
 impl PawnErr {
@@ -39,9 +46,24 @@ impl PawnErr {
                 "CPU sensors: CPU not supported".to_string(),
                 SensorAction::None,
             ),
-            PawnErr::Failed(e) => (format!("CPU sensors: {e}"), SensorAction::None),
+            PawnErr::BusLock(_) | PawnErr::Failed(_) => (
+                format!("CPU sensors: {}", self.reason()),
+                SensorAction::None,
+            ),
         };
         CpuSensorState { text: t, action: a }
+    }
+
+    /// The bare reason, for callers that add their own prefix.
+    pub(crate) fn reason(&self) -> String {
+        match self {
+            PawnErr::NoDriver => "PawnIO is not installed".into(),
+            PawnErr::NoModule => "driver module missing".into(),
+            PawnErr::NeedAdmin => "needs administrator rights".into(),
+            PawnErr::Unsupported => "not supported".into(),
+            PawnErr::BusLock(e) => e.to_string(),
+            PawnErr::Failed(e) => e.clone(),
+        }
     }
 
     /// Whether trying again later can succeed without restarting the app. A missing driver or
@@ -96,13 +118,21 @@ fn powershell_exe() -> Result<std::path::PathBuf, String> {
 pub(crate) struct ConsoleProcess(Option<OwnedHandle>);
 
 impl ConsoleProcess {
-    /// Blocks until the console has closed (at once if Windows gave no handle to wait on).
-    pub(crate) fn wait(self) {
+    /// Blocks until the console has closed and returns its exit code (`None`, at once, if Windows
+    /// gave no handle to wait on).
+    pub(crate) fn wait(self) -> Option<u32> {
         use windows::Win32::Foundation::HANDLE;
-        use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
-        if let Some(process) = self.0 {
-            unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), INFINITE) };
+        use windows::Win32::System::Threading::{
+            GetExitCodeProcess, INFINITE, WaitForSingleObject,
+        };
+        let process = self.0?;
+        let handle = HANDLE(process.as_raw_handle());
+        let mut code = 0u32;
+        unsafe {
+            WaitForSingleObject(handle, INFINITE);
+            GetExitCodeProcess(handle, &mut code).ok()?;
         }
+        Some(code)
     }
 }
 
@@ -189,16 +219,27 @@ pub(crate) fn program_files_dir() -> Option<std::path::PathBuf> {
 
 /// winget asks for elevation itself when the package's installer needs it.
 pub(crate) fn install_pawnio_driver() -> Result<ConsoleProcess, String> {
-    run_in_console(
-        "Write-Host 'Installing PawnIO driver (signed, from winget)...'; \
+    run_in_console(&driver_install_script(), false)
+}
+
+/// Exit code of the install script when winget itself is missing.
+pub(crate) const EXIT_NO_WINGET: u32 = 2;
+
+fn driver_install_script() -> String {
+    format!(
+        "if(-not (Get-Command winget -ErrorAction SilentlyContinue)){{ \
+           Write-Host 'winget was not found. Install PawnIO from https://pawnio.eu instead.' -ForegroundColor Red; \
+           Start-Sleep 8; exit {EXIT_NO_WINGET} }}; \
+         Write-Host 'Installing PawnIO driver (signed, from winget)...'; \
          winget install -e --id namazso.PawnIO --accept-package-agreements --accept-source-agreements; \
-         Write-Host 'Done. You can close this window.'; Start-Sleep 4",
-        false,
+         $code=$LASTEXITCODE; \
+         if($code -ne 0){{ Write-Host \"FAILED: winget exit code $code\" -ForegroundColor Red; Start-Sleep 10; exit 1 }}; \
+         Write-Host 'Done. You can close this window.'; Start-Sleep 4; exit 0"
     )
 }
 
 /// The module release the hashes below belong to. Nothing newer is fetched automatically.
-const PAWNIO_MODULES_TAG: &str = "0.2.11";
+const PAWNIO_MODULES_TAG: &str = "0.2.12";
 /// SHA-256 of every module file the app understands (the signed LGPL builds shipped in
 /// `installer\modules`). A downloaded file is only installed if it matches.
 const PAWNIO_MODULE_SHA256: [(&str, &str); 8] = [
@@ -252,7 +293,7 @@ fn module_download_script(dir: &std::path::Path) -> String {
         .collect::<Vec<_>>()
         .join(";");
     format!(
-        "$ErrorActionPreference='Stop'; \
+        "$ErrorActionPreference='Stop'; $failed=0; \
          [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; \
          $d=[System.Text.Encoding]::Unicode.GetString([System.Convert]::FromBase64String('{dir_b64}')); \
          New-Item -ItemType Directory -Force $d | Out-Null; \
@@ -267,14 +308,14 @@ fn module_download_script(dir: &std::path::Path) -> String {
            Invoke-WebRequest -UseBasicParsing $z.browser_download_url -OutFile $zip; Expand-Archive $zip $x; \
            foreach($n in $want.Keys){{ \
              $f=Get-ChildItem $x -Recurse -File -Filter $n | Where-Object {{ -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }} | Select-Object -First 1; \
-             if(-not $f){{ Write-Host \"missing: $n\"; continue }}; \
+             if(-not $f){{ Write-Host \"missing: $n\"; $failed=1; continue }}; \
              $dst=Join-Path $d $n; $tmp=\"$dst.new\"; \
              Copy-Item $f.FullName $tmp -Force; \
              if((Get-FileHash $tmp -Algorithm SHA256).Hash -ieq $want[$n]){{ Move-Item $tmp $dst -Force; Write-Host \"ok: $n\" }} \
-             else {{ Remove-Item $tmp -Force; Write-Host \"HASH MISMATCH, not installed: $n\" }} }} \
-         }} catch {{ Write-Host \"FAILED: $_\" -ForegroundColor Red \
+             else {{ Remove-Item $tmp -Force; Write-Host \"HASH MISMATCH, not installed: $n\"; $failed=1 }} }} \
+         }} catch {{ $failed=1; Write-Host \"FAILED: $_\" -ForegroundColor Red \
          }} finally {{ Remove-Item $t -Recurse -Force -ErrorAction SilentlyContinue }}; \
-         Write-Host \"Modules in $d\"; Get-ChildItem $d; Start-Sleep 6"
+         Write-Host \"Modules in $d\"; Get-ChildItem $d; Start-Sleep 6; exit $failed"
     )
 }
 
@@ -530,33 +571,69 @@ pub(crate) fn open_pawn_module(file: &str) -> Result<PawnModule, PawnErr> {
 /// serialize access to one hardware bus (`Access_PCI`, `Access_ISABUS.HTP.Method`).
 pub(crate) struct NamedMutexGuard(Option<windows::Win32::Foundation::HANDLE>);
 
+/// Why a bus lock could not be taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BusLockError {
+    /// Another program holds it right now; the next poll will most likely succeed.
+    Busy,
+    /// Another program created it with permissions that keep this process out.
+    Denied,
+}
+
+impl std::fmt::Display for BusLockError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            BusLockError::Busy => "hardware bus busy",
+            BusLockError::Denied => "hardware bus lock denied by another program",
+        })
+    }
+}
+
 impl NamedMutexGuard {
     /// The PCI configuration / SMN bus lock.
-    pub(crate) fn pci() -> Option<Self> {
+    pub(crate) fn pci() -> Result<Self, BusLockError> {
         Self::acquire(windows::core::w!("Global\\Access_PCI"), PCI_MUTEX_WAIT_MS)
     }
 
     /// The ISA bus lock (Super I/O, and the ACPI methods that also touch it).
-    pub(crate) fn isa_bus() -> Option<Self> {
+    pub(crate) fn isa_bus() -> Result<Self, BusLockError> {
         Self::acquire(
             windows::core::w!("Global\\Access_ISABUS.HTP.Method"),
             ISA_MUTEX_WAIT_MS,
         )
     }
 
-    /// `None` when the lock could not be taken: callers must skip the bus access that tick.
-    fn acquire(name: PCWSTR, wait_ms: u32) -> Option<Self> {
-        use windows::Win32::Foundation::{CloseHandle, WAIT_ABANDONED, WAIT_OBJECT_0};
-        use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+    /// An error means the lock could not be taken: callers must skip the bus access that tick.
+    fn acquire(name: PCWSTR, wait_ms: u32) -> Result<Self, BusLockError> {
+        use windows::Win32::Foundation::{
+            CloseHandle, ERROR_ACCESS_DENIED, WAIT_ABANDONED, WAIT_OBJECT_0,
+        };
+        use windows::Win32::System::Threading::{
+            CreateMutexW, MUTEX_MODIFY_STATE, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE,
+            WaitForSingleObject,
+        };
         unsafe {
-            let h = CreateMutexW(None, false, name).ok()?;
+            // CreateMutexW asks for full access to a mutex that already exists. One made by a
+            // SYSTEM service grants administrators less, but still enough to wait and release.
+            let handle = CreateMutexW(None, false, name).or_else(|e| {
+                if e.code() == ERROR_ACCESS_DENIED.to_hresult() {
+                    OpenMutexW(
+                        SYNCHRONIZATION_SYNCHRONIZE | MUTEX_MODIFY_STATE,
+                        false,
+                        name,
+                    )
+                } else {
+                    Err(e)
+                }
+            });
+            let h = handle.map_err(|_| BusLockError::Denied)?;
             let r = WaitForSingleObject(h, wait_ms);
             // An abandoned mutex is still ours now (its previous owner died).
             if r == WAIT_OBJECT_0 || r == WAIT_ABANDONED {
-                Some(Self(Some(h)))
+                Ok(Self(Some(h)))
             } else {
                 let _ = CloseHandle(h);
-                None
+                Err(BusLockError::Busy)
             }
         }
     }
@@ -596,5 +673,103 @@ mod tests {
         assert!(script.contains("$t=Join-Path $d "));
         assert!(!script.contains("$env:TEMP"));
         assert!(TRUSTED_MODULES_ONLY.starts_with("$env:PSModulePath="));
+    }
+
+    #[test]
+    fn helper_scripts_report_failure_through_the_exit_code() {
+        let install = driver_install_script();
+        assert!(install.contains("$LASTEXITCODE") && install.contains("exit 1"));
+        let modules = module_download_script(std::path::Path::new("m"));
+        assert!(modules.ends_with("exit $failed"));
+        assert_eq!(modules.matches("$failed=1").count(), 3);
+    }
+
+    #[test]
+    fn helper_scripts_are_valid_powershell() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        for script in [
+            driver_install_script(),
+            module_download_script(std::path::Path::new("m")),
+        ] {
+            // Parses the script without running it.
+            let mut parser = Command::new(powershell_exe().unwrap())
+                .args(["-NoProfile", "-Command"])
+                .arg("$null=[ScriptBlock]::Create([Console]::In.ReadToEnd())")
+                .stdin(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stdin = parser.stdin.take().unwrap();
+            stdin.write_all(script.as_bytes()).unwrap();
+            drop(stdin);
+            let out = parser.wait_with_output().unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn console_exit_code_is_returned() {
+        let process = run_in_console("exit 7", false).unwrap();
+        assert_eq!(process.wait(), Some(7));
+    }
+
+    /// Creates a mutex whose DACL is `sddl`.
+    fn mutex_with_dacl(name: PCWSTR, sddl: PCWSTR) -> windows::Win32::Foundation::HANDLE {
+        use windows::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+        use windows::Win32::System::Threading::CreateMutexW;
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl,
+                SDDL_REVISION_1,
+                &mut sd,
+                None,
+            )
+            .unwrap();
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: sd.0,
+                bInheritHandle: false.into(),
+            };
+            CreateMutexW(Some(&attributes), false, name).unwrap()
+        }
+    }
+
+    #[test]
+    fn a_mutex_that_grants_limited_access_can_still_be_locked() {
+        use windows::core::w;
+        // SYNCHRONIZE | MUTEX_MODIFY_STATE for everyone: too little for CreateMutexW.
+        let name = w!("Local\\hwfetch_test_limited");
+        let _keep = mutex_with_dacl(name, w!("D:(A;;0x100001;;;WD)"));
+        assert!(NamedMutexGuard::acquire(name, 0).is_ok());
+    }
+
+    #[test]
+    fn a_mutex_that_grants_nothing_is_denied_not_busy() {
+        use windows::core::w;
+        let name = w!("Local\\hwfetch_test_denied");
+        let _keep = mutex_with_dacl(name, w!("D:"));
+        assert_eq!(
+            NamedMutexGuard::acquire(name, 0).err(),
+            Some(BusLockError::Denied)
+        );
+    }
+
+    #[test]
+    fn a_mutex_held_by_another_thread_is_busy() {
+        let name = windows::core::w!("Local\\hwfetch_test_busy");
+        let _held = NamedMutexGuard::acquire(name, 0).unwrap();
+        let other = std::thread::spawn(|| {
+            NamedMutexGuard::acquire(windows::core::w!("Local\\hwfetch_test_busy"), 0).err()
+        });
+        assert_eq!(other.join().unwrap(), Some(BusLockError::Busy));
     }
 }

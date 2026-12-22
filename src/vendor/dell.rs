@@ -63,8 +63,7 @@ impl DellSmm {
     pub(crate) fn open() -> Result<Self, PawnErr> {
         let module = open_pawn_module("DellSMM.bin")?;
         // Held across the whole discovery (the per-query locks inside `query` are re-entrant).
-        let _bus =
-            NamedMutexGuard::isa_bus().ok_or_else(|| PawnErr::Failed("ISA bus busy".into()))?;
+        let _bus = NamedMutexGuard::isa_bus()?;
         let mut d = Self {
             module,
             cpu_sensor: None,
@@ -140,7 +139,7 @@ impl DellSmm {
         ) {
             return None;
         }
-        let _bus = NamedMutexGuard::isa_bus()?;
+        let _bus = NamedMutexGuard::isa_bus().ok()?;
         // input order: eax, ecx, edx, ebx, esi, edi
         let out = self
             .module
@@ -157,24 +156,22 @@ impl DellSmm {
         let rpm = (self.query(DELL_SMM_GET_FAN_SPEED, fan?)? & 0xFFFF) as f64 * self.fan_multiplier;
         (0.0..=DELL_MAX_FAN_RPM).contains(&rpm).then_some(rpm)
     }
-    pub(crate) fn read(&self) -> DellReading {
+    pub(crate) fn read(&self) -> Result<DellReading, PawnErr> {
         // Hold the bus lock for the whole poll (Windows mutexes are re-entrant per thread, so the
         // per-query locks inside `query` still succeed) instead of re-taking it four times.
-        let Some(_bus) = NamedMutexGuard::isa_bus() else {
-            return DellReading::default();
-        };
-        DellReading {
+        let _bus = NamedMutexGuard::isa_bus()?;
+        Ok(DellReading {
             cpu_temp: self.temp(self.cpu_sensor),
             gpu_temp: self.temp(self.gpu_sensor),
             cpu_fan: self.fan_rpm(self.cpu_fan),
             gpu_fan: self.fan_rpm(self.gpu_fan),
-        }
+        })
     }
 }
 
 impl VendorSensorSource for DellSmm {
     fn read_sensors(&self) -> Result<Vec<VendorReading>, String> {
-        let r = self.read();
+        let r = self.read().map_err(|e| e.reason())?;
         let readings: Vec<VendorReading> = [
             (VendorSensor::CpuTemp, r.cpu_temp),
             (VendorSensor::GpuTemp, r.gpu_temp),

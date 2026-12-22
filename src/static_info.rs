@@ -141,8 +141,8 @@ pub fn collect_static_sections() -> StaticInfo {
         read_graphics(&cim, &mut report, &mut facts);
         read_memory(&cim, &mut report, &mut facts);
         read_physical_disks(&cim, &mut report, &mut facts);
-        read_system_drive(&cim, &mut report, &mut facts);
     }
+    read_system_drive(&mut report, &mut facts);
     read_windows(&mut report, &mut facts);
     read_firmware(&mut report, &mut facts);
     read_wmi_root(&mut report, &facts.vendor_hint);
@@ -474,22 +474,13 @@ fn read_physical_disks(cim: &WMIConnection, report: &mut Report, facts: &mut Fac
     }
 }
 
-fn read_system_drive(cim: &WMIConnection, report: &mut Report, facts: &mut Facts) {
-    let Ok(disks) = cim.query::<Win32LogicalDisk>() else {
-        return;
-    };
-    let sys_drive = system_drive();
-    let Some(d) = disks.into_iter().find(|d| {
-        d.device_id
-            .as_deref()
-            .is_some_and(|id| id.eq_ignore_ascii_case(&sys_drive))
-    }) else {
-        return;
-    };
-    let (Some(size), Some(free)) = (d.size, d.free_space) else {
-        return;
-    };
-    let Some((used_gb, total_gb, used_pct)) = drive_usage(size, free) else {
+/// Usage of the Windows drive only. `Win32_LogicalDisk` would query every drive letter, and an
+/// unreachable network drive can hold that up for a long time.
+fn read_system_drive(report: &mut Report, facts: &mut Facts) {
+    let drive = system_drive();
+    let Some((used_gb, total_gb, used_pct)) =
+        disk_space(&format!("{drive}\\")).and_then(|(size, free)| drive_usage(size, free))
+    else {
         return;
     };
     facts.disk_used_gb = used_gb;
@@ -497,7 +488,7 @@ fn read_system_drive(cim: &WMIConnection, report: &mut Report, facts: &mut Facts
     facts.disk_used_pct = used_pct;
     report.push(
         DISK,
-        &system_drive_row_label(&sys_drive),
+        &system_drive_row_label(&drive),
         Some(drive_usage_text(used_gb, total_gb)),
     );
 }

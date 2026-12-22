@@ -182,8 +182,7 @@ impl SuperIo {
             last: Vec::new(),
             polls: 0,
         };
-        let _bus =
-            NamedMutexGuard::isa_bus().ok_or_else(|| PawnErr::Failed("ISA bus busy".into()))?;
+        let _bus = NamedMutexGuard::isa_bus()?;
         for slot in 0..SLOT_COUNT {
             sio.detect_slot(slot);
         }
@@ -443,10 +442,10 @@ impl SuperIo {
         ok
     }
 
-    /// Reads the detected chips. `None` when the bus lock is busy this tick (the caller keeps
-    /// its previous values). A chip on another slot than the first is read every
+    /// Reads the detected chips. An error when the bus lock is not available this tick or no chip
+    /// answers (the caller keeps its previous values for a while). A chip on another slot than the first is read every
     /// `SECONDARY_CHIP_EVERY_POLLS` polls and its last values reused in between.
-    pub(crate) fn read(&mut self) -> Option<SuperIoReading> {
+    pub(crate) fn read(&mut self) -> Result<SuperIoReading, PawnErr> {
         let _bus = NamedMutexGuard::isa_bus()?;
         self.bank.set(None);
         let poll = self.polls;
@@ -477,7 +476,12 @@ impl SuperIo {
             out.temps.extend(r.temps.iter().cloned());
             out.fans.extend(r.fans.iter().cloned());
         }
-        Some(out)
+        // A working chip always reports at least one temperature. After sleep the firmware can lock
+        // the chip's I/O space again, and every register then reads as 0xFF.
+        if out.temps.is_empty() && out.fans.is_empty() {
+            return Err(PawnErr::Failed("no readings".into()));
+        }
+        Ok(out)
     }
 
     // ----- Nuvoton -----
@@ -663,7 +667,7 @@ impl Drop for SuperIo {
     fn drop(&mut self) {
         if self.devices.iter().any(|d| d.chip.family == SioFamily::Ite && d.slot == 1)
             // There is no next poll to make up for a busy bus, so try a few times.
-            && let Some(_bus) = (0..DROP_LOCK_ATTEMPTS).find_map(|_| NamedMutexGuard::isa_bus())
+            && let Some(_bus) = (0..DROP_LOCK_ATTEMPTS).find_map(|_| NamedMutexGuard::isa_bus().ok())
             && self.select_slot(1)
         {
             self.exit_ite();

@@ -81,6 +81,8 @@ const DIRECT_LOST_TEXT: &str = "CPU sensors: no readings, reconnecting…";
 const DIRECT_MAX_EMPTY_READS: u32 = 20;
 /// Failed Dell SMM polls in a row (one per `DELL_REFRESH_PERIOD`) before the module is reopened.
 const DELL_MAX_FAILED_POLLS: u32 = 10;
+/// Empty Super I/O polls in a row (one per `SUPERIO_REFRESH_PERIOD`) before the chip is reopened.
+const SUPERIO_MAX_FAILED_POLLS: u32 = 5;
 
 const WMI_ROOT_NAMESPACE: &str = r"root\WMI";
 
@@ -366,7 +368,13 @@ impl DellLink {
             }
         }
         // A failed read (e.g. a busy ISA bus) is `None`, so the caller can keep the last values.
-        let readings = self.reader.as_ref()?.read_sensors().ok();
+        let readings = match self.reader.as_ref()?.read_sensors() {
+            Ok(readings) => Some(readings),
+            Err(e) => {
+                self.state = format!("Dell SMM: {e}");
+                None
+            }
+        };
         self.failed_polls = if readings.is_some() {
             0
         } else {
@@ -391,6 +399,10 @@ struct SuperIoLink {
     reader: Option<SuperIo>,
     /// True once detection finished (a chip was found, or none is supported on this board).
     settled: bool,
+    /// A chip has delivered readings since the app started.
+    had_data: bool,
+    /// Consecutive polls without any reading (busy-bus polls not counted).
+    failed_polls: u32,
     last_attempt: Option<Instant>,
     chips: Vec<&'static str>,
     notes: Vec<String>,
@@ -412,6 +424,8 @@ impl SuperIoLink {
             skipped,
             reader: None,
             settled: false,
+            had_data: false,
+            failed_polls: 0,
             last_attempt: None,
             chips: Vec::new(),
             notes: Vec::new(),
@@ -426,25 +440,52 @@ impl SuperIoLink {
             self.last_attempt = Some(Instant::now());
             self.try_open();
         }
-        self.reader.as_mut().and_then(SuperIo::read)
+        match self.reader.as_mut()?.read() {
+            Ok(reading) => {
+                self.had_data = true;
+                self.failed_polls = 0;
+                Some(reading)
+            }
+            // Another tool holds the bus right now; that says nothing about the chip.
+            Err(PawnErr::BusLock(BusLockError::Busy)) => None,
+            Err(_) => {
+                self.failed_polls += 1;
+                if self.had_data && self.failed_polls >= SUPERIO_MAX_FAILED_POLLS {
+                    // The driver was restarted, or the firmware locked the chip's I/O space again
+                    // during sleep. Opening afresh repeats detection and the unlock.
+                    self.reader = None;
+                    self.settled = false;
+                    self.failed_polls = 0;
+                    self.last_attempt = None;
+                }
+                None
+            }
+        }
     }
 
     fn try_open(&mut self) {
         // Driver missing / ISA bus busy are retried later; not elevated / unsupported are not
         // (nothing changes until a restart). The CPU row already explains driver problems, so
-        // nothing extra is shown here.
+        // only a refused bus lock is shown here.
         let sio = match SuperIo::open() {
             Ok(sio) => sio,
             Err(e) => {
                 self.settled = !e.is_retryable();
+                self.notes = match e {
+                    PawnErr::BusLock(BusLockError::Denied) => vec![e.reason()],
+                    _ => Vec::new(),
+                };
                 return;
             }
         };
-        self.settled = true;
-        self.chips = sio.chip_names();
+        // A chip that worked before is still there: keep looking until it answers again.
+        self.settled = sio.has_devices() || !self.had_data;
         self.notes = sio.unsupported_notes().to_vec();
         // Keep the driver handle only when there is something to read.
-        self.reader = sio.has_devices().then_some(sio);
+        if sio.has_devices() {
+            self.chips = sio.chip_names();
+            self.reader = Some(sio);
+        }
     }
 }
 
@@ -508,7 +549,12 @@ impl DirectLink {
                 }
             }
         }
-        let reading = self.reader.as_mut()?.read();
+        let reader = self.reader.as_mut()?;
+        let reading = reader.read();
+        self.state.text = match reader.lock_error() {
+            Some(e @ BusLockError::Denied) => format!("CPU sensors: {e}"),
+            _ => DIRECT_OK_TEXT.into(),
+        };
         let empty = reading.pkg_temp.is_none()
             && reading.core_max.is_none()
             && reading.core_avg.is_none()
@@ -528,6 +574,11 @@ impl DirectLink {
             return None;
         }
         Some(reading)
+    }
+
+    /// The status text describes a problem, not "connected" or "not tried yet".
+    fn has_problem(&self) -> bool {
+        !self.state.text.is_empty() && self.state.text != DIRECT_OK_TEXT
     }
 }
 
@@ -614,8 +665,8 @@ impl Collector {
     /// One full sampling pass. Order matters: later steps only fill gaps left by earlier ones.
     fn tick(&mut self) -> TelemetrySnapshot {
         let gpu = self.nvml.as_ref().and_then(read_nvml);
-        // PDH GPU counters are the vendor-neutral fallback for whenever NVML has no data.
-        let mut ps = self.sample_pdh(gpu.is_none());
+        // PDH GPU counters are the vendor-neutral fallback for whenever NVML reports no load.
+        let mut ps = self.sample_pdh(gpu.as_ref().and_then(|g| g.load).is_none());
         let cores = std::mem::take(&mut ps.cores);
         self.refresh_local_ip();
         let (avg_ghz, max_ghz) = clock_stats(&cores);
@@ -805,7 +856,13 @@ impl Collector {
             None if !self.direct.state.text.is_empty() => {
                 rows.push(row("CPU Temperature", self.direct.state.text.clone()));
             }
-            Some(r) => rows.extend(direct_cpu_rows(r)),
+            Some(r) => {
+                rows.extend(direct_cpu_rows(r));
+                // e.g. the bus lock is refused, so power is read but the temperature is not.
+                if r.pkg_temp.is_none() && r.core_max.is_none() && self.direct.has_problem() {
+                    rows.push(row("CPU Temperature", self.direct.state.text.clone()));
+                }
+            }
             None => {}
         }
         if let Some(w) = live.cpu_power {
@@ -972,21 +1029,12 @@ impl Collector {
 
 fn apply_gpu(live: &mut LiveSensors, gpu: Option<&GpuNative>) {
     let Some(g) = gpu else { return };
-    live.gpu_load = Some(g.load.clamp(0.0, 100.0));
-    live.gpu_temp = g
-        .temp
-        .filter(|t| *t > 0.0 && *t < MAX_PLAUSIBLE_TEMP_C)
-        .or(live.gpu_temp);
-    if g.clock > 0.0 {
-        live.gpu_clock = Some(g.clock);
-    }
-    if g.power > 0.0 {
-        live.gpu_power = Some(g.power);
-    }
-    if g.vram_total_mb > 0.0 {
-        live.gpu_vram_mb = Some(g.vram_used_mb);
-        live.gpu_vram_total_mb = Some(g.vram_total_mb);
-    }
+    live.gpu_load = g.load.map(|l| l.clamp(0.0, 100.0));
+    live.gpu_temp = g.temp;
+    live.gpu_clock = g.clock;
+    live.gpu_power = g.power;
+    live.gpu_vram_mb = g.vram_mb.map(|(used, _)| used);
+    live.gpu_vram_total_mb = g.vram_mb.map(|(_, total)| total);
 }
 
 /// Vendor-neutral GPU load / VRAM from the PDH counters; NVML wins.
@@ -1064,15 +1112,16 @@ fn direct_cpu_rows(r: &CpuDirectReading) -> Vec<InfoRow> {
 }
 
 fn gpu_rows(g: &GpuNative) -> Vec<InfoRow> {
-    let temp = g.temp.map(|t| row("GPU Core temp", fmt_temp(t)));
-    let rest = [
-        row("GPU Package power", fmt_sensor(SensorKind::Power, g.power)),
-        row("GPU Core clock", fmt_sensor(SensorKind::Clock, g.clock)),
-        row("GPU Load", fmt_sensor(SensorKind::Load, g.load)),
-        row(
-            "GPU VRAM",
-            format!("{:.0} / {:.0} MB", g.vram_used_mb, g.vram_total_mb),
-        ),
-    ];
-    temp.into_iter().chain(rest).collect()
+    let sensor = |label: &str, kind, v: Option<f64>| v.map(|v| row(label, fmt_sensor(kind, v)));
+    [
+        sensor("GPU Core temp", SensorKind::Temp, g.temp),
+        sensor("GPU Package power", SensorKind::Power, g.power),
+        sensor("GPU Core clock", SensorKind::Clock, g.clock),
+        sensor("GPU Load", SensorKind::Load, g.load),
+        g.vram_mb
+            .map(|(used, total)| row("GPU VRAM", format!("{used:.0} / {total:.0} MB"))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
