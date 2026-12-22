@@ -1,15 +1,75 @@
 use crate::net::NetUsage;
 use std::sync::Arc;
 
-#[derive(Clone, Debug)]
+/// What a row is, for code that has to treat it specially. Labels are for reading only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowTag {
+    Plain,
+    Sensor(SensorCategory),
+    /// Shown on screen but never copied or saved: reports end up in public bug threads, and a
+    /// serial number identifies the machine (and its owner, through warranty records).
+    Private,
+    /// Usage of the Windows drive, updated while the app runs.
+    SystemDrive,
+    /// Belongs to the list of memory modules.
+    MemoryModule,
+}
+
+/// The groups of the Sensors tab. Declaration order is display order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SensorCategory {
+    Cpu,
+    Gpu,
+    Fans,
+    Other,
+}
+
+impl SensorCategory {
+    pub(crate) const ALL: [Self; 4] = [Self::Cpu, Self::Gpu, Self::Fans, Self::Other];
+
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            SensorCategory::Cpu => "CPU",
+            SensorCategory::Gpu => "GPU",
+            SensorCategory::Fans => "Fans",
+            SensorCategory::Other => "System & other",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct InfoRow {
     pub(crate) label: String,
     pub(crate) val: String,
+    pub(crate) tag: RowTag,
+}
+
+impl InfoRow {
+    pub(crate) fn new(label: impl Into<String>, val: impl Into<String>) -> Self {
+        Self::tagged(RowTag::Plain, label, val)
+    }
+
+    pub(crate) fn tagged(tag: RowTag, label: impl Into<String>, val: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            val: val.into(),
+            tag,
+        }
+    }
+
+    /// A row of the Sensors tab.
+    pub(crate) fn sensor(
+        category: SensorCategory,
+        label: impl Into<String>,
+        val: impl Into<String>,
+    ) -> Self {
+        Self::tagged(RowTag::Sensor(category), label, val)
+    }
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct InfoSection {
-    pub(crate) name: String,
+    pub(crate) id: SectionId,
     pub(crate) rows: Vec<InfoRow>,
 }
 
@@ -22,7 +82,7 @@ pub(crate) struct CoreReading {
 
 #[derive(Clone, Debug)]
 pub(crate) struct HeroSensor {
-    pub(crate) title: String,
+    pub(crate) title: &'static str,
     pub(crate) display_val: String,
     pub(crate) ratio: f32,
     pub(crate) is_hot: bool,
@@ -129,11 +189,8 @@ impl Default for TelemetrySnapshot {
     fn default() -> Self {
         Self {
             sections: vec![Arc::new(InfoSection {
-                name: SectionId::System.display().into(),
-                rows: vec![InfoRow {
-                    label: "Status".into(),
-                    val: "Collecting hardware telemetry...".into(),
-                }],
+                id: SectionId::System,
+                rows: vec![InfoRow::new("Status", "Collecting hardware telemetry...")],
             })],
             hero_sensors: Vec::new(),
             cores: Vec::new(),
@@ -225,8 +282,8 @@ pub(crate) enum SensorAction {
     DownloadModules = 3,
 }
 
-/// The sections of the Details tab. Declaration order is display order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// The sections of the report. Declaration order is display order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum SectionId {
     System,
     Processor,
@@ -234,26 +291,12 @@ pub(crate) enum SectionId {
     Graphics,
     Memory,
     Storage,
-    Firmware,
     Sensors,
+    Firmware,
 }
 
 impl SectionId {
-    /// Heading shown in the UI (also the `InfoSection::name`).
-    pub(crate) fn display(self) -> &'static str {
-        match self {
-            SectionId::System => "SYSTEM",
-            SectionId::Processor => "PROCESSOR",
-            SectionId::Mainboard => "MAINBOARD",
-            SectionId::Graphics => "GRAPHICS",
-            SectionId::Memory => "MEMORY",
-            SectionId::Storage => "STORAGE",
-            SectionId::Firmware => "FIRMWARE / WMI",
-            SectionId::Sensors => "SENSORS",
-        }
-    }
-
-    /// Every section, in display order.
+    #[cfg(test)]
     pub(crate) const ALL: [SectionId; 8] = [
         SectionId::System,
         SectionId::Processor,
@@ -261,21 +304,20 @@ impl SectionId {
         SectionId::Graphics,
         SectionId::Memory,
         SectionId::Storage,
-        SectionId::Firmware,
         SectionId::Sensors,
+        SectionId::Firmware,
     ];
 
-    pub(crate) fn from_display(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|s| s.display() == name)
-    }
-
-    /// Details-tab page (index into `TAB_NAMES`) this section appears on.
-    pub(crate) fn tab(self) -> usize {
+    pub(crate) fn title(self) -> &'static str {
         match self {
-            SectionId::Processor => 1,
-            SectionId::Graphics | SectionId::Memory => 2,
-            SectionId::Sensors => 3,
-            _ => 0,
+            SectionId::System => "System",
+            SectionId::Processor => "Processor",
+            SectionId::Mainboard => "Mainboard",
+            SectionId::Graphics => "Graphics",
+            SectionId::Memory => "Memory",
+            SectionId::Storage => "Storage",
+            SectionId::Sensors => "Sensors",
+            SectionId::Firmware => "Firmware / WMI",
         }
     }
 }

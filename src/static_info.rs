@@ -22,9 +22,6 @@ const DEFAULT_SYSTEM_DRIVE: &str = "C:";
 const DEFAULT_SUBTITLE: &str = "Windows PC";
 const TPM_NAMESPACE: &str = r"ROOT\CIMV2\Security\MicrosoftTpm";
 const SECURE_BOOT_KEY: &str = r"SYSTEM\CurrentControlSet\Control\SecureBoot\State";
-/// Label of the firmware serial number row. It is shown on screen but kept out of every copy and
-/// saved report (see `ui_glue::is_private_row`), since those get pasted into public bug threads.
-pub(crate) const SERIAL_NUMBER_LABEL: &str = "Serial Number";
 /// Virtual / fallback adapters that are not real GPUs.
 const IGNORED_ADAPTERS: [&str; 2] = ["Microsoft Basic", "Microsoft Remote"];
 
@@ -65,11 +62,13 @@ struct Report(BTreeMap<SectionId, Vec<InfoRow>>);
 impl Report {
     /// Adds a row; `None` values are skipped (the field was not reported).
     fn push(&mut self, section: SectionId, label: &str, val: Option<String>) {
+        self.push_tagged(section, RowTag::Plain, label, val);
+    }
+
+    fn push_tagged(&mut self, section: SectionId, tag: RowTag, label: &str, val: Option<String>) {
         if let Some(v) = val {
-            self.0.entry(section).or_default().push(InfoRow {
-                label: label.to_string(),
-                val: v,
-            });
+            let rows = self.0.entry(section).or_default();
+            rows.push(InfoRow::tagged(tag, label, v));
         }
     }
 
@@ -78,12 +77,7 @@ impl Report {
         self.0
             .into_iter()
             .filter(|(_, rows)| !rows.is_empty())
-            .map(|(id, rows)| {
-                Arc::new(InfoSection {
-                    name: id.display().to_string(),
-                    rows,
-                })
-            })
+            .map(|(id, rows)| Arc::new(InfoSection { id, rows }))
             .collect()
     }
 }
@@ -292,7 +286,8 @@ fn read_bios(cim: &WMIConnection, report: &mut Report, facts: &mut Facts) {
     report.push(BOARD, "BIOS Vendor", clean_str(b.manufacturer));
     report.push(BOARD, "BIOS Version", version);
     report.push(BOARD, "BIOS Date", date);
-    report.push(SYS, SERIAL_NUMBER_LABEL, clean_str(b.serial_number));
+    let serial = clean_str(b.serial_number);
+    report.push_tagged(SYS, RowTag::Private, "Serial Number", serial);
 }
 
 fn read_processor(cim: &WMIConnection, report: &mut Report, facts: &mut Facts) {
@@ -458,9 +453,11 @@ fn push_memory_module(report: &mut Report, number: usize, m: &Win32PhysicalMemor
         Some(slot) => format!("{gb:.0} GB, {slot}"),
         None => format!("{gb:.0} GB"),
     };
-    report.push(MEM, &format!("Module {number}"), Some(head));
-    report.push(
+    let tag = RowTag::MemoryModule;
+    report.push_tagged(MEM, tag, &format!("Module {number}"), Some(head));
+    report.push_tagged(
         MEM,
+        tag,
         "",
         join_clean(m.manufacturer.clone(), m.part_number.clone()),
     );
@@ -499,8 +496,9 @@ fn read_system_drive(report: &mut Report) {
     else {
         return;
     };
-    report.push(
+    report.push_tagged(
         DISK,
+        RowTag::SystemDrive,
         &system_drive_row_label(&drive),
         Some(drive_usage_text(used_gb, total_gb)),
     );

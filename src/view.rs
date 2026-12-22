@@ -28,7 +28,7 @@ const NO_BAR: f32 = -1.0;
 /// Refreshes every card from `st`. Cheap: models are diffed, not rebuilt.
 pub fn apply(ui: &AppWindow, st: &mut UiState) {
     let shell = ui.global::<ShellState>();
-    shell.set_tab(detail_tab(st.tab));
+    shell.set_tab(st.tab);
     // The spec cards are only on screen in Details; skip rebuilding them every live tick on the
     // dashboard. Switching to Details (and tab / filter edits) call `apply` again, which refills them.
     if shell.get_view() == ActiveView::Details {
@@ -44,16 +44,6 @@ pub fn apply(ui: &AppWindow, st: &mut UiState) {
     apply_network(ui, st);
     apply_extras(ui, st);
     apply_toast(ui, st);
-}
-
-/// Tab index (order of `TAB_NAMES`) -> the Slint `DetailTab` enum.
-fn detail_tab(index: usize) -> DetailTab {
-    match index {
-        1 => DetailTab::Processor,
-        2 => DetailTab::GraphicsMemory,
-        3 => DetailTab::Sensors,
-        _ => DetailTab::Overview,
-    }
 }
 
 fn opt_text(v: Option<&str>) -> String {

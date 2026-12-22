@@ -2,31 +2,6 @@
 import { T } from "theme.slint";
 import { RowS, SectionS, CoreS, KvS, StatS, DriveS, LiveMetricS } from "structs.slint";
 
-// Rust sends section and tile names in capitals and uses them as keys, so they are only
-// re-cased for display. Unknown names are shown as they came.
-export global Names {
-    pure public function display(raw: string) -> string {
-        raw == "SYSTEM" ? "System" :
-        raw == "PROCESSOR" ? "Processor" :
-        raw == "MAINBOARD" ? "Mainboard" :
-        raw == "GRAPHICS" ? "Graphics" :
-        raw == "MEMORY" ? "Memory" :
-        raw == "MEMORY MODULES" ? "Memory modules" :
-        raw == "STORAGE" ? "Storage" :
-        raw == "FIRMWARE / WMI" ? "Firmware / WMI" :
-        raw == "LIVE CPU" ? "Live CPU" :
-        raw == "LIVE GPU" ? "Live GPU" :
-        raw == "FANS" ? "Fans" :
-        raw == "SYSTEM & OTHER" ? "System & other" :
-        raw == "CPU TEMP" ? "CPU temp" :
-        raw == "CPU POWER" ? "CPU power" :
-        raw == "CPU FAN" ? "CPU fan" :
-        raw == "GPU TEMP" ? "GPU temp" :
-        raw == "GPU POWER" ? "GPU power" :
-        raw == "GPU FAN" ? "GPU fan" : raw
-    }
-}
-
 // Static panel: no pointer handling at all, so it never intercepts hover/scroll/clicks
 // and gives no false "clickable" hint.
 export component Card inherits Rectangle {
@@ -583,7 +558,7 @@ export component InfoCard inherits InteractiveCard {
             spacing: T.gap;
             height: T.title-h;
             Text {
-                text: Names.display(root.section.name);
+                text: root.section.title;
                 color: T.text;
                 font-size: T.fs-row;
                 font-weight: 600;

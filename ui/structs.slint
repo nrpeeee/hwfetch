@@ -1,6 +1,7 @@
 // Data shared with Rust: row/section structs (unchanged field names) plus per-card state.
 export struct RowS { label: string, val: string }
-export struct SectionS { name: string, rows: [RowS] }
+// `id` is the number Rust knows the card by (CardId in src/details.rs).
+export struct SectionS { id: int, title: string, rows: [RowS] }
 export struct CoreS { label: string, text: string, ratio: float, e-core: bool, hot: bool }
 export struct HeroS { title: string, value: string, ratio: float, hot: bool }
 // label / bold value / muted unit; ratio < 0 hides the inline bar
@@ -32,19 +33,15 @@ export struct BrandS { hostname: string, subtitle: string, top: string, main: st
 // Which screen is showing / which Details tab is open. Rust sets these through the
 // generated `ActiveView` / `DetailTab` enums instead of bare integers.
 export enum ActiveView { dashboard, details }
-// Keep in sync: the tab order is also encoded in `ShellState.tab-index` below, `TAB_NAMES`
-// (src/ui_glue.rs) and `detail_tab` (src/view.rs). Adding a tab means updating all of them.
 export enum DetailTab { overview, processor, graphics-memory, sensors }
+export struct TabS { tab: DetailTab, label: string }
 
 // App-wide shell state: which screen, which tab, the filter text, the toast line.
 export global ShellState {
     in-out property <ActiveView> view: ActiveView.dashboard;
-    in property <[string]> tab-names;
+    // The tab bar in display order (TABS in src/details.rs).
+    in property <[TabS]> tabs;
     in-out property <DetailTab> tab: DetailTab.overview;
-    // Position of a tab in `tab-names` (the tab bar is built from that list).
-    pure public function tab-index(t: DetailTab) -> int {
-        t == DetailTab.overview ? 0 : t == DetailTab.processor ? 1 : t == DetailTab.graphics-memory ? 2 : 3
-    }
     in-out property <string> query;
     in-out property <string> toast;
     // Set by Ctrl+F; Details focuses its filter box and clears it again.

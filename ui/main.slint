@@ -1,7 +1,7 @@
 // Entry point, compiled by build.rs. Everything Rust needs is exported from here.
 import { Palette } from "std-widgets.slint";
 import { T } from "theme.slint";
-import { ShellState, ActiveView } from "structs.slint";
+import { ShellState, ActiveView, DetailTab } from "structs.slint";
 import { Dashboard } from "dashboard.slint";
 import { Details } from "details.slint";
 
@@ -22,16 +22,17 @@ export component AppWindow inherits Window {
 
     // The whole public API of the window: user intents only. Data lives in the globals.
     callback sensor-clicked();
-    callback tab-selected(int);
+    callback tab-selected(DetailTab);
     callback query-edited(string);
     callback save-clicked;
     callback copy-all;
-    callback copy-section(string);
+    callback copy-section(int);
     // Fired after the screen changes so Rust can fill the newly visible cards.
     callback view-changed();
 
-    // Keyboard: D = open Details, Esc = back to dashboard, Ctrl+F = filter, 1-4 = Details tabs.
+    // Keyboard: D = open Details, Esc = back to dashboard, Ctrl+F = filter, 1, 2, ... = Details tabs.
     // Keys typed into the filter box are consumed by it and never reach this scope.
+    property <int> key-number;
     property <ActiveView> shown-view: ShellState.view;
     changed shown-view => {
         // The flag outlives this handler on purpose: whichever of this handler and Details' init
@@ -68,10 +69,13 @@ export component AppWindow inherits Window {
                 return accept;
             }
             if (ShellState.view == ActiveView.details && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) {
-                if (event.text == "1") { root.tab-selected(0); return accept; }
-                if (event.text == "2") { root.tab-selected(1); return accept; }
-                if (event.text == "3") { root.tab-selected(2); return accept; }
-                if (event.text == "4") { root.tab-selected(3); return accept; }
+                if (event.text.is-float()) {
+                    root.key-number = event.text.to-float();
+                    if (root.key-number >= 1 && root.key-number <= ShellState.tabs.length) {
+                        root.tab-selected(ShellState.tabs[root.key-number - 1].tab);
+                        return accept;
+                    }
+                }
             }
             reject
         }
@@ -87,8 +91,8 @@ export component AppWindow inherits Window {
             height: parent.height;
             copy-all => { root.copy-all(); }
             save-clicked => { root.save-clicked(); }
-            copy-section(name) => { root.copy-section(name); }
-            tab-selected(i) => { root.tab-selected(i); }
+            copy-section(id) => { root.copy-section(id); }
+            tab-selected(tab) => { root.tab-selected(tab); }
             query-edited(q) => { root.query-edited(q); }
         }
     }

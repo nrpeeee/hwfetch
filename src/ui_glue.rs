@@ -1,11 +1,5 @@
 use super::*;
 
-pub(crate) const TAB_NAMES: [&str; 4] = ["Overview", "Processor", "Graphics & Memory", "Sensors"];
-
-pub(crate) fn tab_of(section: &str) -> usize {
-    SectionId::from_display(section).map_or(0, SectionId::tab)
-}
-
 // ====================== Slint UI glue ======================
 
 /// A fresh, empty model of any row type.
@@ -13,7 +7,7 @@ fn empty_model<T: Clone + 'static>() -> Rc<VecModel<T>> {
     Rc::new(VecModel::default())
 }
 
-/// Every `VecModel` shared with the window. Updates go through `sync_rows` / `sync_sections`.
+/// Every `VecModel` shared with the window. Updates go through `sync_rows` / `sync_cards`.
 pub(crate) struct UiModels {
     pub(crate) heroes: Rc<VecModel<HeroS>>,
     pub(crate) left: Rc<VecModel<SectionS>>,
@@ -83,7 +77,7 @@ impl UiModels {
 
 pub(crate) struct UiState {
     pub(crate) snap: TelemetrySnapshot,
-    pub(crate) tab: usize,
+    pub(crate) tab: DetailTab,
     pub(crate) query: String,
     pub(crate) clock_hist: VecDeque<f32>,
     pub(crate) gpu_hist: VecDeque<f32>,
@@ -95,19 +89,10 @@ pub(crate) struct UiState {
     pub(crate) stalled: bool,
     pub(crate) minimized: bool,
     pub(crate) toast_until: Option<Instant>,
-    /// (section name, clipboard text) of the Details sections currently on screen.
-    pub(crate) shown: Vec<(String, String)>,
+    /// The Details cards currently on screen with their clipboard text.
+    pub(crate) shown: Vec<(CardId, String)>,
     pub(crate) detail_columns: DetailColumns,
     pub(crate) models: UiModels,
-}
-
-/// Which Details column each section sits in. A section keeps its column while the tab and
-/// filter stay the same, so a sensor row appearing does not shuffle sections between columns.
-#[derive(Default)]
-pub(crate) struct DetailColumns {
-    /// The (tab, filter) the assignment belongs to; a change starts a fresh layout.
-    key: (usize, String),
-    column_of: HashMap<String, usize>,
 }
 
 pub(crate) fn sync_rows<T: Clone + PartialEq + 'static>(model: &Rc<VecModel<T>>, new: Vec<T>) {
@@ -119,36 +104,6 @@ pub(crate) fn sync_rows<T: Clone + PartialEq + 'static>(model: &Rc<VecModel<T>>,
         }
     } else {
         model.set_vec(new);
-    }
-}
-
-pub(crate) fn sync_sections(model: &Rc<VecModel<SectionS>>, new: Vec<(String, Vec<RowS>)>) {
-    let same_shape = model.row_count() == new.len()
-        && new.iter().enumerate().all(|(i, (name, rows))| {
-            model.row_data(i).is_some_and(|s| {
-                s.name.as_str() == name.as_str() && s.rows.row_count() == rows.len()
-            })
-        });
-    if same_shape {
-        for (i, (_, rows)) in new.into_iter().enumerate() {
-            let Some(s) = model.row_data(i) else { continue };
-            if let Some(m) = s.rows.as_any().downcast_ref::<VecModel<RowS>>() {
-                for (j, r) in rows.into_iter().enumerate() {
-                    if m.row_data(j).as_ref() != Some(&r) {
-                        m.set_row_data(j, r);
-                    }
-                }
-            }
-        }
-    } else {
-        let v: Vec<SectionS> = new
-            .into_iter()
-            .map(|(name, rows)| SectionS {
-                name: name.into(),
-                rows: ModelRc::new(VecModel::from(rows)),
-            })
-            .collect();
-        model.set_vec(v);
     }
 }
 
@@ -279,12 +234,6 @@ pub(crate) fn brand_of(cpu: &str, fallback: &str) -> (String, String) {
     }
 }
 
-/// Rows shown on screen but never copied or saved: reports end up in public bug threads, and a
-/// serial number identifies the machine (and its owner, through warranty records).
-pub(crate) fn is_private_row(r: &InfoRow) -> bool {
-    r.label == static_info::SERIAL_NUMBER_LABEL
-}
-
 /// The full text report for Copy all / Save. Leaves out private rows and the local IP address.
 pub(crate) fn format_export(snap: &TelemetrySnapshot) -> String {
     let mut out = String::new();
@@ -292,7 +241,7 @@ pub(crate) fn format_export(snap: &TelemetrySnapshot) -> String {
         if !out.is_empty() {
             out.push_str("\r\n\r\n");
         }
-        out.push_str(&section_text(&sec.name, &sec.rows));
+        out.push_str(&section_text(sec.id.title(), &sec.rows));
     }
     out.push_str("\r\n\r\nLIVE");
     if let Some(l) = snap.cpu_load {
@@ -468,214 +417,14 @@ pub(crate) fn save_report(hostname: &str, text: &str) -> std::io::Result<std::pa
     ))
 }
 
-/// Vendor prefixes our own readers put in front of a sensor label.
-const VENDOR_LABEL_PREFIXES: [&str; 1] = ["dell smm "];
-
-pub(crate) fn group_sensors(rows: &[InfoRow]) -> Vec<(String, Vec<InfoRow>)> {
-    let names = ["CPU", "GPU", "FANS", "MEMORY", "SYSTEM & OTHER"];
-    let mut g: Vec<Vec<InfoRow>> = vec![Vec::new(); names.len()];
-    for r in rows {
-        let lowered = r.label.to_lowercase();
-        // "Dell SMM CPU temp" must group like "CPU temp".
-        let l = VENDOR_LABEL_PREFIXES
-            .iter()
-            .find_map(|p| lowered.strip_prefix(p))
-            .unwrap_or(&lowered);
-        let i = if l.contains("fan") {
-            2
-        } else if l.starts_with("cpu") {
-            0
-        } else if l.starts_with("gpu") {
-            1
-        } else if l.starts_with("dimm") || l.contains("memory") {
-            3
-        } else {
-            4
-        };
-        g[i].push(r.clone());
-    }
-    names
-        .iter()
-        .zip(g)
-        .filter(|(_, v)| !v.is_empty())
-        .map(|(n, v)| (n.to_string(), v))
-        .collect()
-}
-
 /// Clipboard / report text of one section, without private rows.
-pub(crate) fn section_text(name: &str, rows: &[InfoRow]) -> String {
-    let mut out = name.to_string();
-    for r in rows.iter().filter(|r| !is_private_row(r)) {
+pub(crate) fn section_text(title: &str, rows: &[InfoRow]) -> String {
+    let mut out = title.to_uppercase();
+    for r in rows.iter().filter(|r| r.tag != RowTag::Private) {
         out.push_str("\r\n");
         out.push_str(&row_text(r));
     }
     out
-}
-
-/// A section's height in the column balance: its rows plus room for the heading.
-fn section_weight(rows: &[RowS]) -> usize {
-    rows.len() + 2
-}
-
-/// Splits sections over three columns, keeping already placed sections where they are and putting
-/// new ones (largest first) into the lightest column. Each column keeps the sections' own order.
-fn layout_columns(
-    columns: &mut DetailColumns,
-    key: (usize, String),
-    secs: Vec<(String, Vec<RowS>)>,
-) -> [Vec<(String, Vec<RowS>)>; 3] {
-    if columns.key != key {
-        columns.key = key;
-        columns.column_of.clear();
-    }
-    let mut cols: [Vec<(usize, String, Vec<RowS>)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-    let mut weight = [0usize; 3];
-    let mut unplaced = Vec::new();
-    for (idx, (name, rows)) in secs.into_iter().enumerate() {
-        match columns.column_of.get(&name) {
-            Some(&col) => {
-                weight[col] += section_weight(&rows);
-                cols[col].push((idx, name, rows));
-            }
-            None => unplaced.push((idx, name, rows)),
-        }
-    }
-    unplaced.sort_by_key(|(_, _, rows)| std::cmp::Reverse(rows.len()));
-    for (idx, name, rows) in unplaced {
-        let col = (0..3).min_by_key(|&i| weight[i]).unwrap_or(0);
-        weight[col] += section_weight(&rows);
-        columns.column_of.insert(name.clone(), col);
-        cols[col].push((idx, name, rows));
-    }
-    cols.map(|mut c| {
-        c.sort_by_key(|(i, _, _)| *i);
-        c.into_iter().map(|(_, n, r)| (n, r)).collect()
-    })
-}
-
-pub(crate) fn apply_details(st: &mut UiState) {
-    let snap = &st.snap;
-    let q = st.query.trim().to_lowercase();
-    let mut raw: Vec<(String, Vec<InfoRow>)> = Vec::new();
-    for s in snap.sections.iter().filter(|s| tab_of(&s.name) == st.tab) {
-        if s.name == SectionId::Sensors.display() {
-            raw.extend(group_sensors(&s.rows));
-        } else if s.name == SectionId::Memory.display() {
-            let at = s.rows.iter().position(|r| r.label.starts_with("Module "));
-            match at {
-                Some(i) if i > 0 => {
-                    raw.push((s.name.clone(), s.rows[..i].to_vec()));
-                    raw.push(("MEMORY MODULES".into(), s.rows[i..].to_vec()));
-                }
-                _ => raw.push((s.name.clone(), s.rows.clone())),
-            }
-        } else {
-            raw.push((s.name.clone(), s.rows.clone()));
-        }
-    }
-
-    let row = |l: &str, v: String| InfoRow {
-        label: l.into(),
-        val: v,
-    };
-    let live = &snap.live;
-    let some = |v: Option<f64>, f: &dyn Fn(f64) -> String| v.map(f).unwrap_or_else(|| "—".into());
-
-    if st.tab == 1 {
-        raw.push((
-            "LIVE CPU".into(),
-            vec![
-                row("Load", some(snap.cpu_load, &|v| format!("{v:.0} %"))),
-                row("Average clock", format!("{:.2} GHz", snap.avg_ghz)),
-                row("Peak core clock", format!("{:.2} GHz", snap.max_ghz)),
-                row("Temperature", some(live.cpu_temp, &fmt_temp)),
-                row(
-                    "Package power",
-                    some(live.cpu_power, &|v| format!("{v:.1} W")),
-                ),
-                row(
-                    "Core voltage",
-                    some(live.cpu_volt, &|v| format!("{v:.3} V")),
-                ),
-                row("Fan", some(live.cpu_fan, &|v| format!("{v:.0} RPM"))),
-                row(
-                    "Processes",
-                    snap.processes
-                        .map(|p| p.to_string())
-                        .unwrap_or_else(|| "—".into()),
-                ),
-            ],
-        ));
-    }
-    if st.tab == 2 {
-        raw.push((
-            "LIVE GPU".into(),
-            vec![
-                row("Load", some(live.gpu_load, &|v| format!("{v:.0} %"))),
-                row("Temperature", some(live.gpu_temp, &fmt_temp)),
-                row(
-                    "Core clock",
-                    some(live.gpu_clock, &|v| format!("{v:.0} MHz")),
-                ),
-                row("Power", some(live.gpu_power, &|v| format!("{v:.1} W"))),
-                row(
-                    "VRAM",
-                    match (live.gpu_vram_mb, live.gpu_vram_total_mb) {
-                        (Some(u), Some(t)) => format!("{u:.0} / {t:.0} MB"),
-                        (Some(u), None) => format!("{u:.0} MB"),
-                        _ => "—".into(),
-                    },
-                ),
-                row("Fan", some(live.gpu_fan, &|v| format!("{v:.0} RPM"))),
-            ],
-        ));
-    }
-
-    let mut shown: Vec<(String, String)> = Vec::new();
-    let mut secs: Vec<(String, Vec<RowS>)> = Vec::new();
-    for (name, rows) in raw {
-        let name_matches = !q.is_empty() && name.to_lowercase().contains(&q);
-        let rows: Vec<InfoRow> = if q.is_empty() || name_matches {
-            rows
-        } else {
-            rows.into_iter()
-                .filter(|r| {
-                    r.label.to_lowercase().contains(&q) || r.val.to_lowercase().contains(&q)
-                })
-                .collect()
-        };
-        if rows.is_empty() {
-            continue;
-        }
-        shown.push((name.clone(), section_text(&name, &rows)));
-        secs.push((
-            name,
-            rows.iter()
-                .map(|r| RowS {
-                    label: r.label.as_str().into(),
-                    val: r.val.as_str().into(),
-                })
-                .collect(),
-        ));
-    }
-    st.shown = shown;
-    let [a, b, c] = layout_columns(&mut st.detail_columns, (st.tab, q), secs);
-    sync_sections(&st.models.left, a);
-    sync_sections(&st.models.right, b);
-    sync_sections(&st.models.third, c);
-
-    let heroes: Vec<HeroS> = snap
-        .hero_sensors
-        .iter()
-        .take(4)
-        .map(|h| HeroS {
-            title: h.title.as_str().into(),
-            value: h.display_val.as_str().into(),
-            ratio: h.ratio,
-            hot: h.is_hot,
-        })
-        .collect();
-    sync_rows(&st.models.heroes, heroes);
 }
 
 #[cfg(test)]
@@ -691,5 +440,42 @@ mod tests {
         let mut h = VecDeque::from(vec![0.0; HISTORY_LEN]);
         push_hist(&mut h, 1.0);
         assert_eq!((h.len(), h.back()), (HISTORY_LEN, Some(&1.0)));
+    }
+
+    #[test]
+    fn reports_leave_out_the_serial_number_and_ip_address() {
+        let rows = vec![
+            InfoRow::new("Model", "Nitro"),
+            InfoRow::tagged(RowTag::Private, "Serial Number", "SECRET123"),
+        ];
+        assert_eq!(section_text("System", &rows), "SYSTEM\r\nModel: Nitro");
+        let snap = TelemetrySnapshot {
+            sections: vec![Arc::new(InfoSection {
+                id: SectionId::System,
+                rows,
+            })],
+            local_ip: "192.0.2.77".into(),
+            cpu_load: Some(12.0),
+            ..Default::default()
+        };
+        let report = format_export(&snap);
+        assert!(report.contains("Model: Nitro") && report.contains("CPU load: 12 %"));
+        assert!(!report.contains("SECRET123") && !report.contains("192.0.2.77"));
+    }
+
+    #[test]
+    fn unsafe_file_names_are_replaced() {
+        assert_eq!(sanitize_filename_component("MY-PC"), "MY-PC");
+        assert_eq!(sanitize_filename_component("a/b:c"), "a_b_c");
+        assert_eq!(sanitize_filename_component("con.x"), "PC");
+        assert_eq!(sanitize_filename_component(" .. "), "PC");
+    }
+
+    #[test]
+    fn graphs_stay_inside_their_box() {
+        let h = VecDeque::from(vec![0.0, f32::NAN, 500.0]);
+        let (line, area) = spark(&h, 100.0);
+        assert_eq!(line, "M 0.00 58.00 L 150.00 58.00 L 300.00 6.00 ");
+        assert!(area.ends_with("L 300.00 60 L 0 60 Z"));
     }
 }

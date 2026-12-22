@@ -5,7 +5,7 @@ mod dell; // Dell / Alienware SMM through the PawnIO driver
 pub(crate) use acer::*;
 pub(crate) use dell::*;
 
-use crate::model::SensorKind;
+use crate::model::{SensorCategory, SensorKind};
 
 /// What an OEM reading measures. The collector matches on this, never on display text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +26,16 @@ impl VendorSensor {
             VendorSensor::SystemTemp => "System temp",
             VendorSensor::CpuFan => "CPU fan",
             VendorSensor::GpuFan => "GPU fan",
+        }
+    }
+
+    /// Its group on the Sensors tab.
+    pub(crate) fn category(self) -> SensorCategory {
+        match self {
+            VendorSensor::CpuTemp => SensorCategory::Cpu,
+            VendorSensor::GpuTemp => SensorCategory::Gpu,
+            VendorSensor::SystemTemp => SensorCategory::Other,
+            VendorSensor::CpuFan | VendorSensor::GpuFan => SensorCategory::Fans,
         }
     }
 

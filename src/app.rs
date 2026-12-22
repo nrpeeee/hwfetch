@@ -22,7 +22,7 @@ impl UiState {
         let zeros = || VecDeque::from(vec![0.0; HISTORY_LEN]);
         UiState {
             snap: TelemetrySnapshot::default(),
-            tab: 0,
+            tab: DetailTab::Overview,
             query: String::new(),
             clock_hist: zeros(),
             gpu_hist: zeros(),
@@ -42,9 +42,7 @@ impl UiState {
 /// Builds the window and runs it until closed.
 pub fn run() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
-    let tab_names: Vec<SharedString> = TAB_NAMES.iter().map(|s| SharedString::from(*s)).collect();
-    ui.global::<ShellState>()
-        .set_tab_names(ModelRc::new(VecModel::from(tab_names)));
+    bind_tabs(&ui);
 
     let st: Shared = Rc::new(RefCell::new(UiState::new()));
     st.borrow().models.bind(&ui);
@@ -119,9 +117,8 @@ fn copy_result_message(result: Result<(), impl std::fmt::Display>, ok: String) -
 fn register_navigation(ui: &AppWindow, st: &Shared, weak: &slint::Weak<AppWindow>) {
     ui.on_tab_selected({
         let (st, weak) = (st.clone(), weak.clone());
-        move |i| {
-            let Ok(idx) = usize::try_from(i) else { return };
-            st.borrow_mut().tab = idx;
+        move |tab| {
+            st.borrow_mut().tab = tab;
             if let Some(ui) = weak.upgrade() {
                 apply(&ui, &mut st.borrow_mut());
             }
@@ -151,24 +148,27 @@ fn register_view_change(ui: &AppWindow, st: &Shared, weak: &slint::Weak<AppWindo
     });
 }
 
-/// Text of the details section currently shown under name.
-fn shown_section_text(st: &Shared, name: &str) -> Option<String> {
+/// Text of a Details card, if it is on screen.
+fn shown_section_text(st: &Shared, card: CardId) -> Option<String> {
     let s = st.borrow();
     s.shown
         .iter()
-        .find(|(n, _)| n.as_str() == name)
+        .find(|(id, _)| *id == card)
         .map(|(_, t)| t.clone())
 }
 
 fn register_copy(ui: &AppWindow, st: &Shared, weak: &slint::Weak<AppWindow>) {
     ui.on_copy_section({
         let (st, weak) = (st.clone(), weak.clone());
-        move |name| {
-            let text = shown_section_text(&st, name.as_str());
+        move |number| {
+            let Some(card) = CardId::from_number(number) else {
+                return;
+            };
+            let text = shown_section_text(&st, card);
             if let (Some(text), Some(ui)) = (text, weak.upgrade()) {
                 let msg = copy_result_message(
                     copy_to_clipboard(&text),
-                    format!("Copied {}", name.as_str()),
+                    format!("Copied {}", card.title()),
                 );
                 show_toast(&ui, &st, msg, TOAST_SHORT);
             }

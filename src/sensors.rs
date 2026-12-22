@@ -16,7 +16,7 @@ pub fn build_sensor_section(
     let heroes = build_heroes(live);
     (
         InfoSection {
-            name: SectionId::Sensors.display().into(),
+            id: SectionId::Sensors,
             rows,
         },
         heroes,
@@ -29,19 +29,19 @@ fn build_heroes(live: &LiveSensors) -> Vec<HeroSensor> {
     let (p_lo, p_hi) = (0.0, POWER_BAR_MAX_W);
     let (f_lo, f_hi) = (0.0, FAN_BAR_MAX_RPM);
     let candidates = [
-        ("CPU TEMP", live.cpu_temp, SensorKind::Temp, t_lo, t_hi),
-        ("CPU POWER", live.cpu_power, SensorKind::Power, p_lo, p_hi),
-        ("GPU TEMP", live.gpu_temp, SensorKind::Temp, t_lo, t_hi),
-        ("GPU POWER", live.gpu_power, SensorKind::Power, p_lo, p_hi),
+        ("CPU temp", live.cpu_temp, SensorKind::Temp, t_lo, t_hi),
+        ("CPU power", live.cpu_power, SensorKind::Power, p_lo, p_hi),
+        ("GPU temp", live.gpu_temp, SensorKind::Temp, t_lo, t_hi),
+        ("GPU power", live.gpu_power, SensorKind::Power, p_lo, p_hi),
         (
-            "CPU FAN",
+            "CPU fan",
             live.cpu_fan.filter(|&v| v > 0.0),
             SensorKind::Fan,
             f_lo,
             f_hi,
         ),
         (
-            "GPU FAN",
+            "GPU fan",
             live.gpu_fan.filter(|&v| v > 0.0),
             SensorKind::Fan,
             f_lo,
@@ -53,7 +53,7 @@ fn build_heroes(live: &LiveSensors) -> Vec<HeroSensor> {
         .filter_map(|(title, value, kind, lo, hi)| {
             let v = value?;
             Some(HeroSensor {
-                title: title.into(),
+                title,
                 display_val: fmt_sensor(kind, v),
                 ratio: ((v as f32 - lo) / (hi - lo)).clamp(HERO_MIN_RATIO, 1.0),
                 is_hot: kind == SensorKind::Temp && v >= HOT_TEMP_C,

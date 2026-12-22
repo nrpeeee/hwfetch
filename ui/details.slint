@@ -1,14 +1,14 @@
 // Details screen: header + tabs + filter, hero strip, live cards, spec/sensor columns.
 import { ScrollView } from "std-widgets.slint";
 import { T } from "theme.slint";
-import { Card, Sel, Bar, CoreClockGrid, Title, Btn, LiveCard, InfoCard, TabBtn, Names } from "widgets.slint";
+import { Card, Sel, Bar, CoreClockGrid, Title, Btn, LiveCard, InfoCard, TabBtn } from "widgets.slint";
 import { ShellState, DetailTab, ActiveView, BrandState, MemoryState, CpuState, GpuState, DetailsState } from "structs.slint";
 
 export component Details inherits VerticalLayout {
     callback copy-all();
     callback save-clicked();
-    callback copy-section(string);
-    callback tab-selected(int);
+    callback copy-section(int);
+    callback tab-selected(DetailTab);
     callback query-edited(string);
 
     // True when filtering (or no data yet) leaves all three spec columns empty.
@@ -59,10 +59,10 @@ export component Details inherits VerticalLayout {
                 }
                 HorizontalLayout {
                     spacing: 4px;
-                    for name[i] in ShellState.tab-names: TabBtn {
-                        label: name;
-                        active: i == ShellState.tab-index(ShellState.tab);
-                        clicked => { root.tab-selected(i); }
+                    for t in ShellState.tabs: TabBtn {
+                        label: t.label;
+                        active: t.tab == ShellState.tab;
+                        clicked => { root.tab-selected(t.tab); }
                     }
                     Rectangle { horizontal-stretch: 1; }
                     Rectangle {
@@ -115,7 +115,7 @@ export component Details inherits VerticalLayout {
                     height: T.title-h;
                     spacing: T.gap;
                     // The title elides first; the reading keeps its width on narrow windows.
-                    Text { text: Names.display(h.title); color: T.label; font-size: T.fs-row; min-width: 0px; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; }
+                    Text { text: h.title; color: T.label; font-size: T.fs-row; min-width: 0px; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; }
                     Sel { text: h.value; color: h.hot ? T.hot : T.text; font-size: T.fs-figure; font-weight: 600; horizontal-alignment: right; vertical-alignment: center; horizontal-stretch: 0; }
                 }
                 Bar { ratio: h.ratio; hot: h.hot; }
@@ -187,7 +187,7 @@ export component Details inherits VerticalLayout {
                     horizontal-stretch: 1;
                     preferred-width: 100px;
                     min-width: 180px;
-                    for s in DetailsState.col-a: InfoCard { section: s; copy => { root.copy-section(s.name); } }
+                    for s in DetailsState.col-a: InfoCard { section: s; copy => { root.copy-section(s.id); } }
                     Rectangle { vertical-stretch: 1; }
                 }
                 if DetailsState.col-b.length > 0: VerticalLayout {
@@ -195,7 +195,7 @@ export component Details inherits VerticalLayout {
                     horizontal-stretch: 1;
                     preferred-width: 100px;
                     min-width: 180px;
-                    for s in DetailsState.col-b: InfoCard { section: s; copy => { root.copy-section(s.name); } }
+                    for s in DetailsState.col-b: InfoCard { section: s; copy => { root.copy-section(s.id); } }
                     Rectangle { vertical-stretch: 1; }
                 }
                 if DetailsState.col-c.length > 0: VerticalLayout {
@@ -203,7 +203,7 @@ export component Details inherits VerticalLayout {
                     horizontal-stretch: 1;
                     preferred-width: 100px;
                     min-width: 180px;
-                    for s in DetailsState.col-c: InfoCard { section: s; copy => { root.copy-section(s.name); } }
+                    for s in DetailsState.col-c: InfoCard { section: s; copy => { root.copy-section(s.id); } }
                     Rectangle { vertical-stretch: 1; }
                 }
             }

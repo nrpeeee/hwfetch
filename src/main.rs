@@ -17,6 +17,7 @@ mod wmi_types; // serde shapes of the WMI classes we query
 // ---- model and presentation ----
 mod app; // window wiring and the polling loop
 mod collector; // background sampling pipeline
+mod details; // cards, filter and layout of the Details screen
 mod format; // number / temperature formatting
 mod model; // TelemetrySnapshot and friends
 mod polled; // generic poll / retry / hold logic for sensor sources
@@ -32,6 +33,7 @@ use hwfetch_core::{decode, thresholds};
 
 // Shared prelude: modules pull these in with `use super::*` / `use crate::*`.
 use decode::*;
+use details::*;
 use format::*;
 use model::*;
 use native::*;
@@ -47,7 +49,7 @@ use serde::Deserialize;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, VecModel};
 use static_info::{
     StaticInfo, collect_static_sections, drive_usage, drive_usage_text, is_ignored_adapter,
-    system_drive, system_drive_row_label,
+    system_drive,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};

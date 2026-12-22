@@ -200,13 +200,6 @@ fn clock_stats(cores: &[CoreReading]) -> (f32, f32) {
     (sum / cores.len() as f32, peak)
 }
 
-fn row(label: impl Into<String>, val: String) -> InfoRow {
-    InfoRow {
-        label: label.into(),
-        val,
-    }
-}
-
 impl Collector {
     fn new(pace: Pace) -> Self {
         // First, so the inventory is collected while the rest starts up.
@@ -363,13 +356,14 @@ impl Collector {
             return;
         };
         self.disk_usage = usage;
-        let label = system_drive_row_label(&drive);
-        let storage = SectionId::Storage.display();
-        if let Some(section) = self.info.sections.iter_mut().find(|s| s.name == storage) {
-            // Snapshots already sent keep their copy; only this section is cloned.
-            let section = Arc::make_mut(section);
-            if let Some(row) = section.rows.iter_mut().find(|r| r.label == label) {
-                row.val = drive_usage_text(usage.0, usage.1);
+        for section in &mut self.info.sections {
+            if let Some(i) = section
+                .rows
+                .iter()
+                .position(|r| r.tag == RowTag::SystemDrive)
+            {
+                // Snapshots already sent keep their copy; only this section is cloned.
+                Arc::make_mut(section).rows[i].val = drive_usage_text(usage.0, usage.1);
             }
         }
     }
@@ -396,7 +390,7 @@ impl Collector {
             .live()
             .acpi
             .iter()
-            .map(|(name, c)| row(name.clone(), fmt_temp(*c)))
+            .map(|(name, c)| InfoRow::sensor(SensorCategory::Other, name.clone(), fmt_temp(*c)))
             .collect()
     }
 
@@ -422,10 +416,18 @@ impl Collector {
     ) -> Vec<InfoRow> {
         let mut rows = self.cpu.value().map(direct_cpu_rows).unwrap_or_default();
         if let Some(problem) = cpu_problem(&self.cpu) {
-            rows.push(row("CPU Temperature", problem));
+            rows.push(InfoRow::sensor(
+                SensorCategory::Cpu,
+                "CPU Temperature",
+                problem,
+            ));
         }
         if let Some(w) = live.cpu_power {
-            rows.push(row("CPU Package power", fmt_sensor(SensorKind::Power, w)));
+            rows.push(InfoRow::sensor(
+                SensorCategory::Cpu,
+                "CPU Package power",
+                fmt_sensor(SensorKind::Power, w),
+            ));
         }
         if let Some(g) = gpu {
             rows.extend(gpu_rows(g));
@@ -434,11 +436,20 @@ impl Collector {
         rows.extend(self.dell_rows());
         rows.extend(self.acer_rows());
         rows.extend(self.drive_cache.iter().filter_map(|d| {
-            d.temp_c
-                .map(|t| row(format!("{} temp", d.name), fmt_temp(t)))
+            d.temp_c.map(|t| {
+                InfoRow::sensor(
+                    SensorCategory::Other,
+                    format!("{} temp", d.name),
+                    fmt_temp(t),
+                )
+            })
         }));
         if self.wmi.is_stalled(now) {
-            rows.push(row("Windows (WMI) sensors", "not responding".to_string()));
+            rows.push(InfoRow::sensor(
+                SensorCategory::Other,
+                "Windows (WMI) sensors",
+                "not responding",
+            ));
         }
         rows
     }
@@ -450,31 +461,39 @@ impl Collector {
             // A switch the user set is worth confirming on screen; the automatic laptop skip is
             // not actionable, so it only goes into the exported report (see `export_notes`).
             Some(Err(skip @ SuperIoSkip::ByUser)) => {
-                return vec![row("Super I/O", skip.text().to_string())];
+                return vec![InfoRow::sensor(
+                    SensorCategory::Other,
+                    "Super I/O",
+                    skip.text(),
+                )];
             }
             Some(Err(SuperIoSkip::Laptop)) | None => return Vec::new(),
         };
         let mut rows = Vec::new();
         let chips = &superio.source().chips;
         if !chips.is_empty() {
-            rows.push(row("Super I/O chip", chips.join(", ")));
+            rows.push(InfoRow::sensor(
+                SensorCategory::Other,
+                "Super I/O chip",
+                chips.join(", "),
+            ));
         }
         rows.extend(
             superio_notes(superio)
                 .into_iter()
-                .map(|n| row("Super I/O", n)),
+                .map(|n| InfoRow::sensor(SensorCategory::Other, "Super I/O", n)),
         );
         if let Some(r) = superio.value() {
-            rows.extend(
-                r.temps
-                    .iter()
-                    .map(|t| row(t.label.clone(), fmt_temp(t.celsius))),
-            );
-            rows.extend(
-                r.fans
-                    .iter()
-                    .map(|f| row(f.label.clone(), fmt_sensor(SensorKind::Fan, f.rpm))),
-            );
+            rows.extend(r.temps.iter().map(|t| {
+                InfoRow::sensor(temp_category(t.role), t.label.clone(), fmt_temp(t.celsius))
+            }));
+            rows.extend(r.fans.iter().map(|f| {
+                InfoRow::sensor(
+                    SensorCategory::Fans,
+                    f.label.clone(),
+                    fmt_sensor(SensorKind::Fan, f.rpm),
+                )
+            }));
         }
         rows
     }
@@ -487,7 +506,7 @@ impl Collector {
         match dell.value() {
             Some(readings) => dell_reading_rows(readings),
             None => dell_problem(dell)
-                .map(|p| row("Dell SMM", p))
+                .map(|p| InfoRow::sensor(SensorCategory::Other, "Dell SMM", p))
                 .into_iter()
                 .collect(),
         }
@@ -499,13 +518,18 @@ impl Collector {
             Some(Ok(list)) => list
                 .iter()
                 .map(|r| {
-                    row(
+                    InfoRow::sensor(
+                        r.sensor.category(),
                         format!("{} (Acer WMI)", r.sensor.label()),
                         fmt_sensor(r.sensor.kind(), r.value),
                     )
                 })
                 .collect(),
-            Some(Err(e)) => vec![row("Acer WMI", e.clone())],
+            Some(Err(e)) => vec![InfoRow::sensor(
+                SensorCategory::Other,
+                "Acer WMI",
+                e.clone(),
+            )],
             None => Vec::new(),
         }
     }
@@ -570,7 +594,7 @@ impl Collector {
     fn export_notes(&self) -> Vec<InfoRow> {
         match self.superio {
             Some(Err(skip @ SuperIoSkip::Laptop)) => {
-                vec![row("Super I/O", skip.text().to_string())]
+                vec![InfoRow::new("Super I/O", skip.text())]
             }
             _ => Vec::new(),
         }
@@ -582,7 +606,7 @@ impl Collector {
         let mut sections = self.info.sections.clone();
         let at = sections
             .iter()
-            .position(|s| s.name == SectionId::Firmware.display())
+            .position(|s| s.id == SectionId::Firmware)
             .unwrap_or(sections.len());
         sections.insert(at, Arc::new(sensors));
         sections
@@ -647,11 +671,19 @@ fn apply_acpi_fallback(live: &mut LiveSensors, zones: &[(String, f64)]) {
     }
 }
 
+fn temp_category(role: Option<SioTempRole>) -> SensorCategory {
+    match role {
+        Some(SioTempRole::CpuPackage | SioTempRole::CpuSocket) => SensorCategory::Cpu,
+        Some(SioTempRole::System | SioTempRole::Aux(_)) | None => SensorCategory::Other,
+    }
+}
+
 fn dell_reading_rows(readings: &[VendorReading]) -> Vec<InfoRow> {
     readings
         .iter()
         .map(|r| {
-            row(
+            InfoRow::sensor(
+                r.sensor.category(),
                 format!("Dell SMM {}", r.sensor.label()),
                 fmt_sensor(r.sensor.kind(), r.value),
             )
@@ -670,31 +702,208 @@ fn direct_cpu_rows(r: &CpuDirectReading) -> Vec<InfoRow> {
     let mut rows = Vec::new();
     // The only temperature AMD and Zhaoxin CPUs report.
     if let Some(t) = r.pkg_temp {
-        rows.push(row("CPU Package temp", fmt_temp(t)));
+        rows.push(InfoRow::sensor(
+            SensorCategory::Cpu,
+            "CPU Package temp",
+            fmt_temp(t),
+        ));
     }
     if let Some(t) = r.core_max {
-        rows.push(row("CPU Core max temp", fmt_temp(t)));
+        rows.push(InfoRow::sensor(
+            SensorCategory::Cpu,
+            "CPU Core max temp",
+            fmt_temp(t),
+        ));
     }
     if let Some(t) = r.core_avg {
-        rows.push(row("CPU Core average temp", fmt_temp(t)));
+        rows.push(InfoRow::sensor(
+            SensorCategory::Cpu,
+            "CPU Core average temp",
+            fmt_temp(t),
+        ));
     }
     if let Some(v) = r.vid {
-        rows.push(row("CPU Core VID", format!("{v:.3} V")));
+        rows.push(InfoRow::sensor(
+            SensorCategory::Cpu,
+            "CPU Core VID",
+            format!("{v:.3} V"),
+        ));
     }
     rows
 }
 
 fn gpu_rows(g: &GpuNative) -> Vec<InfoRow> {
-    let sensor = |label: &str, kind, v: Option<f64>| v.map(|v| row(label, fmt_sensor(kind, v)));
+    let sensor = |label: &str, kind, v: Option<f64>| {
+        v.map(|v| InfoRow::sensor(SensorCategory::Gpu, label, fmt_sensor(kind, v)))
+    };
     [
         sensor("GPU Core temp", SensorKind::Temp, g.temp),
         sensor("GPU Package power", SensorKind::Power, g.power),
         sensor("GPU Core clock", SensorKind::Clock, g.clock),
         sensor("GPU Load", SensorKind::Load, g.load),
-        g.vram_mb
-            .map(|(used, total)| row("GPU VRAM", format!("{used:.0} / {total:.0} MB"))),
+        g.vram_mb.map(|(used, total)| {
+            InfoRow::sensor(
+                SensorCategory::Gpu,
+                "GPU VRAM",
+                format!("{used:.0} / {total:.0} MB"),
+            )
+        }),
     ]
     .into_iter()
     .flatten()
     .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sio_temp(role: SioTempRole, celsius: f64) -> SioTemp {
+        SioTemp {
+            label: format!("{role:?}"),
+            role: Some(role),
+            celsius,
+        }
+    }
+
+    fn sio_fan(label: &str, is_cpu: bool, rpm: f64) -> SioFan {
+        SioFan {
+            label: label.into(),
+            is_cpu,
+            rpm,
+        }
+    }
+
+    fn vendor(sensor: VendorSensor, value: f64) -> VendorReading {
+        VendorReading { sensor, value }
+    }
+
+    #[test]
+    fn direct_cpu_readings_win_and_missing_ones_are_filled() {
+        let mut live = LiveSensors::default();
+        let direct = CpuDirectReading {
+            core_max: Some(71.0),
+            ..Default::default()
+        };
+        apply_direct_cpu(&mut live, Some(&direct));
+        let superio = SuperIoReading {
+            temps: vec![
+                sio_temp(SioTempRole::System, 38.0),
+                sio_temp(SioTempRole::CpuPackage, 65.0),
+            ],
+            fans: vec![
+                sio_fan("Fan 1", false, 700.0),
+                sio_fan("Fan 2", true, 900.0),
+            ],
+        };
+        apply_superio(&mut live, Some(&superio));
+        assert_eq!(live.cpu_temp, Some(71.0));
+        assert_eq!(live.board_temp, Some(38.0));
+        assert_eq!(live.cpu_fan, Some(900.0));
+    }
+
+    #[test]
+    fn superio_prefers_the_package_over_the_socket_sensor() {
+        let mut live = LiveSensors::default();
+        let mut superio = SuperIoReading {
+            temps: vec![
+                sio_temp(SioTempRole::CpuSocket, 50.0),
+                sio_temp(SioTempRole::CpuPackage, 65.0),
+            ],
+            fans: Vec::new(),
+        };
+        apply_superio(&mut live, Some(&superio));
+        assert_eq!(live.cpu_temp, Some(65.0));
+        superio.temps.pop();
+        live = LiveSensors::default();
+        apply_superio(&mut live, Some(&superio));
+        assert_eq!(live.cpu_temp, Some(50.0));
+    }
+
+    #[test]
+    fn vendor_and_acpi_readings_only_fill_gaps() {
+        let mut live = LiveSensors {
+            cpu_temp: Some(60.0),
+            ..Default::default()
+        };
+        let readings = [
+            vendor(VendorSensor::CpuTemp, 99.0),
+            vendor(VendorSensor::GpuFan, 2_000.0),
+        ];
+        apply_vendor_fallbacks(&mut live, &readings);
+        assert_eq!((live.cpu_temp, live.gpu_fan), (Some(60.0), Some(2_000.0)));
+
+        let zones = [("TZ00".to_string(), 45.0), ("TZ01".to_string(), 52.0)];
+        apply_acpi_fallback(&mut live, &zones);
+        assert_eq!(live.cpu_temp, Some(60.0));
+        live = LiveSensors {
+            board_temp: Some(30.0),
+            ..Default::default()
+        };
+        apply_acpi_fallback(&mut live, &zones);
+        assert_eq!(live.cpu_temp, None);
+        live.board_temp = None;
+        apply_acpi_fallback(&mut live, &zones);
+        assert_eq!(live.cpu_temp, Some(52.0));
+    }
+
+    #[test]
+    fn windows_counters_fill_what_nvml_does_not_report() {
+        let nvml = GpuNative {
+            temp: Some(50.0),
+            vram_mb: Some((1_000.0, 8_000.0)),
+            ..Default::default()
+        };
+        let counters = PdhSample {
+            gpu_load: Some(33.0),
+            gpu_vram_mb: Some(900.0),
+            ..Default::default()
+        };
+        let mut live = LiveSensors::default();
+        apply_gpu(&mut live, Some(&nvml));
+        apply_pdh_gpu(&mut live, &counters, None);
+        assert_eq!((live.gpu_load, live.gpu_power), (Some(33.0), None));
+        assert_eq!(live.gpu_vram_mb, Some(1_000.0));
+        assert_eq!(live.gpu_vram_total_mb, Some(8_000.0));
+        let labels: Vec<_> = gpu_rows(&nvml).into_iter().map(|r| r.label).collect();
+        assert_eq!(labels, ["GPU Core temp", "GPU VRAM"]);
+    }
+
+    #[test]
+    fn fans_are_listed_once_and_only_while_spinning() {
+        let board = SuperIoReading {
+            temps: Vec::new(),
+            fans: vec![
+                sio_fan("CPU fan", true, 900.0),
+                sio_fan("Fan 3", false, 0.0),
+            ],
+        };
+        let dell = [
+            vendor(VendorSensor::CpuFan, 1_500.0),
+            vendor(VendorSensor::CpuTemp, 60.0),
+        ];
+        let acer = [vendor(VendorSensor::GpuFan, 2_100.0)];
+        let fans: Vec<_> = fan_readings(Some(&board), &dell, &acer)
+            .into_iter()
+            .map(|f| (f.label, f.rpm))
+            .collect();
+        assert_eq!(
+            fans,
+            [
+                ("CPU fan".to_string(), 900.0),
+                ("GPU fan".to_string(), 2_100.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn clock_stats_average_and_peak() {
+        let core = |ghz| CoreReading {
+            label: String::new(),
+            is_p_core: true,
+            ghz,
+        };
+        assert_eq!(clock_stats(&[core(1.0), core(3.0)]), (2.0, 3.0));
+        assert_eq!(clock_stats(&[]), (0.0, 0.0));
+    }
 }
