@@ -1,8 +1,8 @@
 use super::*;
 use windows::Win32::System::Performance::{
-    PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhEnumObjectItemsW,
-    PdhGetFormattedCounterArrayW, PdhGetFormattedCounterValue, PdhOpenQueryW, PDH_FMT_COUNTERVALUE,
-    PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PERF_DETAIL_WIZARD,
+    PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
+    PdhGetFormattedCounterValue, PdhOpenQueryW, PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W,
+    PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY,
 };
 
 const PDH_CSTATUS_VALID_DATA: u32 = 0x0000_0000;
@@ -28,8 +28,6 @@ pub(crate) struct PdhPoller {
     gpu_engine_counter: Option<PDH_HCOUNTER>,
     /// `\GPU Adapter Memory(*)\Dedicated Usage` (bytes of VRAM in use per adapter).
     gpu_mem_counter: Option<PDH_HCOUNTER>,
-    /// `Processor Information` instances with their logical-processor id (`group * 64 + number`).
-    instances: Vec<(usize, String)>,
 }
 
 #[derive(Default)]
@@ -77,57 +75,6 @@ impl PdhPoller {
             if PdhOpenQueryW(None, 0, &mut query) != 0 {
                 return None;
             }
-            let obj = wide("Processor Information");
-            let mut counter_len: u32 = 0;
-            let mut inst_len: u32 = 0;
-            let _ = PdhEnumObjectItemsW(
-                None,
-                None,
-                PCWSTR(obj.as_ptr()),
-                None,
-                &mut counter_len,
-                None,
-                &mut inst_len,
-                PERF_DETAIL_WIZARD,
-                0,
-            );
-            let mut instances: Vec<((u32, u32), String)> = Vec::new();
-            if inst_len > 0 {
-                let mut counter_buf = vec![0u16; counter_len.max(1) as usize];
-                let mut inst_buf = vec![0u16; inst_len as usize];
-                if PdhEnumObjectItemsW(
-                    None,
-                    None,
-                    PCWSTR(obj.as_ptr()),
-                    Some(PWSTR(counter_buf.as_mut_ptr())),
-                    &mut counter_len,
-                    Some(PWSTR(inst_buf.as_mut_ptr())),
-                    &mut inst_len,
-                    PERF_DETAIL_WIZARD,
-                    0,
-                ) == 0
-                {
-                    for chunk in inst_buf.split(|&c| c == 0) {
-                        if chunk.is_empty() {
-                            continue;
-                        }
-                        let name = String::from_utf16_lossy(chunk);
-                        let mut parts = name.split(',');
-                        if let (Some(a), Some(b), None) = (parts.next(), parts.next(), parts.next())
-                            && let (Ok(a), Ok(b)) = (a.parse::<u32>(), b.parse::<u32>())
-                        {
-                            instances.push(((a, b), name));
-                        }
-                    }
-                }
-            }
-            instances.sort_by_key(|(k, _)| *k);
-            let instances: Vec<(usize, String)> = instances
-                .into_iter()
-                .map(|((group, number), name)| {
-                    (group as usize * LOGICAL_PROCESSORS_PER_GROUP + number as usize, name)
-                })
-                .collect();
             let freq_path = wide(r"\Processor Information(*)\Processor Frequency");
             let perf_path = wide(r"\Processor Information(*)\% Processor Performance");
             let mut freq_counter = PDH_HCOUNTER::default();
@@ -166,7 +113,6 @@ impl PdhPoller {
                 rapl_counter,
                 gpu_engine_counter,
                 gpu_mem_counter,
-                instances,
             })
         }
     }
@@ -291,15 +237,18 @@ impl PdhPoller {
         let (gpu_load, gpu_vram_mb) = if want_gpu { self.sample_gpu() } else { (None, None) };
         let net_rx_bps = self.net_rx_counter.map(|c| net_sum(&Self::read_array(c))).unwrap_or(0.0);
         let net_tx_bps = self.net_tx_counter.map(|c| net_sum(&Self::read_array(c))).unwrap_or(0.0);
-        let thread_mhz: Vec<(usize, f32)> = self
-            .instances
+        // The processors come from the counter itself: enumerating the object's instances needs its
+        // localized name, which is not "Processor Information" on a non-English Windows.
+        let mut thread_mhz: Vec<(usize, f32)> = freqs
             .iter()
-            .map(|(id, inst)| {
-                let base = freqs.get(inst).copied().unwrap_or(0.0);
+            .filter_map(|(inst, base)| {
+                let (group, number) = processor_instance(inst)?;
+                let id = group as usize * LOGICAL_PROCESSORS_PER_GROUP + number as usize;
                 let pct = perfs.get(inst).copied().unwrap_or(100.0);
-                (*id, (base * pct / 100.0) as f32)
+                Some((id, (base * pct / 100.0) as f32))
             })
             .collect();
+        thread_mhz.sort_by_key(|(id, _)| *id);
         // Looked up by processor id, not by position: ids skip ahead when a group is not full.
         let mhz_by_id: HashMap<usize, f32> = thread_mhz.iter().copied().collect();
         let cores = if !topo.is_empty() && !thread_mhz.is_empty() {

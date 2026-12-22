@@ -222,8 +222,7 @@ impl CpuDirect {
                 .module
                 .rdmsr(0x1B1)
                 .filter(|v| (v >> 31) & 1 == 1)
-                .and_then(|v| plausible_die(tj - ((v >> 16) & 0x7F) as f64))
-                .or(sweep.max),
+                .and_then(|v| plausible_die(tj - ((v >> 16) & 0x7F) as f64)),
             power_w: self.power(0x611),
         }
     }

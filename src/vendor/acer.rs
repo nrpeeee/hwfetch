@@ -2,7 +2,7 @@ use crate::model::SensorKind;
 use crate::vendor::{VendorReading, VendorSensor, VendorSensorSource};
 use hwfetch_core::decode::plausible_die;
 use serde::{Deserialize, Serialize};
-use wmi::WMIConnection;
+use wmi::{WMIConnection, WMIError};
 
 #[derive(Deserialize)]
 #[serde(rename = "AcerGamingFunction")]
@@ -58,15 +58,27 @@ pub(crate) struct AcerGaming {
     pub(crate) path: String,
 }
 
+/// `WBEM_E_NOT_FOUND` / `WBEM_E_INVALID_CLASS`: the queried class does not exist.
+const WBEM_E_NOT_FOUND: i32 = 0x8004_1002_u32 as i32;
+const WBEM_E_INVALID_CLASS: i32 = 0x8004_1010_u32 as i32;
+
+fn is_missing_class(e: &WMIError) -> bool {
+    matches!(e, WMIError::HResultError { hres: WBEM_E_NOT_FOUND | WBEM_E_INVALID_CLASS })
+}
+
 impl AcerGaming {
-    /// `Ok(None)` on a machine without the Acer gaming WMI class (the query for a class that does
-    /// not exist fails, which is the normal non-Acer case); `Err` when the class exists but
-    /// cannot be used.
+    /// `Ok(None)` on a machine without the Acer gaming WMI class, or where root\WMI cannot be
+    /// opened at all (which says nothing about Acer); `Err` when the class exists but cannot be
+    /// used. The query returns immediately, so a missing class is normally reported by the first
+    /// result and not by `exec_query`.
     pub(crate) fn new() -> Result<Option<Self>, String> {
-        let con = WMIConnection::with_namespace_path(r"root\WMI").map_err(|e| e.to_string())?;
+        let Ok(con) = WMIConnection::with_namespace_path(r"root\WMI") else { return Ok(None) };
         let Ok(mut it) = con.exec_query("SELECT * FROM AcerGamingFunction") else { return Ok(None) };
         let Some(first) = it.next() else { return Ok(None) };
-        let path = first.and_then(|obj| obj.path()).map_err(|e| e.to_string())?;
+        let path = match first {
+            Err(e) if is_missing_class(&e) => return Ok(None),
+            first => first.and_then(|obj| obj.path()).map_err(|e| e.to_string())?,
+        };
         Ok(Some(Self { con, path }))
     }
 

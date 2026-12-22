@@ -33,7 +33,7 @@ use ui_glue::*;
 use vendor::*;
 use wmi_types::*;
 
-use collector::spawn_collector;
+use collector::{spawn_collector, CollectorHandle};
 use sensors::build_sensor_section;
 use thresholds::*;
 use serde::Deserialize;
@@ -48,7 +48,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use view::apply;
-use windows::core::{PCWSTR, PWSTR};
+use windows::core::PCWSTR;
 use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
 use wmi::WMIConnection;
 

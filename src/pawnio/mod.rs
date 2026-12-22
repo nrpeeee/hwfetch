@@ -1,3 +1,4 @@
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::Win32::System::SystemInformation::GROUP_AFFINITY;
 use crate::model::{CpuSensorState, SensorAction};
 use crate::pdh::{wide, LOGICAL_PROCESSORS_PER_GROUP};
@@ -83,11 +84,25 @@ fn powershell_exe() -> Result<std::path::PathBuf, String> {
     Ok(system32.join(r"WindowsPowerShell\v1.0\powershell.exe"))
 }
 
+/// A started helper console.
+pub(crate) struct ConsoleProcess(Option<OwnedHandle>);
+
+impl ConsoleProcess {
+    /// Blocks until the console has closed (at once if Windows gave no handle to wait on).
+    pub(crate) fn wait(self) {
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+        if let Some(process) = self.0 {
+            unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), INFINITE) };
+        }
+    }
+}
+
 /// Opens a visible PowerShell console running `script` (the user watches winget / the
 /// download). With `elevate`, Windows shows the UAC prompt first; a refused prompt is an error.
 /// The script travels as `-EncodedCommand`, so no quoting can break it. `-ExecutionPolicy` is not
 /// needed: execution policy applies to script files, not to an inline command.
-pub(crate) fn run_in_console(script: &str, elevate: bool) -> Result<(), String> {
+pub(crate) fn run_in_console(script: &str, elevate: bool) -> Result<ConsoleProcess, String> {
     let exe = powershell_exe()?;
     let encoded = powershell_encoded_command(script);
     if elevate {
@@ -100,25 +115,36 @@ pub(crate) fn run_in_console(script: &str, elevate: bool) -> Result<(), String> 
         .args(["-NoProfile", "-EncodedCommand", &encoded])
         .creation_flags(CREATE_NEW_CONSOLE)
         .spawn()
-        .map(|_| ())
+        .map(|child| ConsoleProcess(Some(child.into())))
         .map_err(|e| format!("could not start PowerShell: {e}"))
 }
 
-/// `ShellExecuteW` with the "runas" verb: starts `exe` elevated (UAC prompt).
-fn shell_execute_runas(exe: &std::path::Path, params: &str) -> Result<(), ()> {
+/// `ShellExecuteExW` with the "runas" verb: starts `exe` elevated (UAC prompt).
+fn shell_execute_runas(exe: &std::path::Path, params: &str) -> Result<ConsoleProcess, ()> {
     use windows::core::w;
-    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let exe_w = wide(&exe.to_string_lossy());
     let params_w = wide(params);
     // An explicit working directory: otherwise the elevated process inherits the caller's.
     let dir_w = exe.parent().map(|p| wide(&p.to_string_lossy()));
     let dir_ptr = dir_w.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr()));
-    let r = unsafe {
-        ShellExecuteW(None, w!("runas"), PCWSTR(exe_w.as_ptr()), PCWSTR(params_w.as_ptr()), dir_ptr, SW_SHOWNORMAL)
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        // NOASYNC: the calling worker thread has no message loop.
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(exe_w.as_ptr()),
+        lpParameters: PCWSTR(params_w.as_ptr()),
+        lpDirectory: dir_ptr,
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
     };
-    // ShellExecute reports success as a value above 32.
-    if r.0 as isize > 32 { Ok(()) } else { Err(()) }
+    unsafe { ShellExecuteExW(&mut info) }.map_err(|_| ())?;
+    let process = info.hProcess;
+    // SAFETY: NOCLOSEPROCESS makes this handle ours to close.
+    let process = (!process.is_invalid()).then(|| unsafe { OwnedHandle::from_raw_handle(process.0) });
+    Ok(ConsoleProcess(process))
 }
 
 /// `modules` next to the exe, searched first. Installed under Program Files only admins can write
@@ -140,7 +166,7 @@ pub(crate) fn program_files_dir() -> Option<std::path::PathBuf> {
 }
 
 /// winget asks for elevation itself when the package's installer needs it.
-pub(crate) fn install_pawnio_driver() -> Result<(), String> {
+pub(crate) fn install_pawnio_driver() -> Result<ConsoleProcess, String> {
     run_in_console(
         "Write-Host 'Installing PawnIO driver (signed, from winget)...'; \
          winget install -e --id namazso.PawnIO --accept-package-agreements --accept-source-agreements; \
@@ -164,7 +190,7 @@ const PAWNIO_MODULE_SHA256: [(&str, &str); 8] = [
     ("ZhaoxinMSR.bin", "4b56103ca456517ec1a553731f425905e1df9b825db232a19dafcfd98c944b61"),
 ];
 
-pub(crate) fn download_pawnio_modules() -> Result<(), String> {
+pub(crate) fn download_pawnio_modules() -> Result<ConsoleProcess, String> {
     let dir = modules_dir().ok_or("could not locate the app folder")?;
     let dir_b64 = powershell_encoded_command(&dir.to_string_lossy());
     let table = PAWNIO_MODULE_SHA256

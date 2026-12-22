@@ -50,10 +50,12 @@ pub fn run() -> Result<(), slint::PlatformError> {
     register_copy(&ui, &st, &weak);
     register_sensor_action(&ui, &st, &weak);
     register_save(&ui, &st, &weak);
-    start_collector(&st, &weak);
+    let collector = start_collector(&st, &weak);
     style_title_bar(weak, TITLE_BAR_ATTEMPTS);
 
     let res = ui.run();
+    // Before the process exits: the readers put the hardware back into its normal state.
+    drop(collector);
     UI_STATE.with(|cell| *cell.borrow_mut() = None);
     res
 }
@@ -168,11 +170,12 @@ fn register_copy(ui: &AppWindow, st: &Shared, weak: &slint::Weak<AppWindow>) {
 
 /// Runs the CPU-sensor fix the status chip offers; `None` for "no action". Failures to start
 /// the helper are reported in the toast instead of claiming success. `RelaunchAdmin` is handled
-/// by the caller, which must quit the event loop from the UI thread.
-fn run_sensor_action(action: SensorAction) -> Option<String> {
-    let started = |result: Result<(), String>, ok: &str| match result {
-        Ok(()) => ok.to_string(),
-        Err(e) => format!("Failed: {e}"),
+/// by the caller, which must quit the event loop from the UI thread. Also returns the started
+/// helper, so the caller can wait for it.
+fn run_sensor_action(action: SensorAction) -> Option<(String, Option<ConsoleProcess>)> {
+    let started = |result: Result<ConsoleProcess, String>, ok: &str| match result {
+        Ok(process) => (ok.to_string(), Some(process)),
+        Err(e) => (format!("Failed: {e}"), None),
     };
     match action {
         SensorAction::None | SensorAction::RelaunchAdmin => None,
@@ -190,6 +193,7 @@ fn run_sensor_action(action: SensorAction) -> Option<String> {
 fn register_sensor_action(ui: &AppWindow, st: &Shared, weak: &slint::Weak<AppWindow>) {
     use std::sync::atomic::{AtomicBool, Ordering};
     /// One action at a time: repeated clicks must not stack UAC prompts or winget installers.
+    /// Stays set until the helper console has closed.
     static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
     struct ResetFlag;
@@ -223,12 +227,15 @@ fn register_sensor_action(ui: &AppWindow, st: &Shared, weak: &slint::Weak<AppWin
                     }
                     return;
                 }
-                if let Some(msg) = run_sensor_action(action) {
+                if let Some((msg, process)) = run_sensor_action(action) {
                     let _ = weak.upgrade_in_event_loop(move |ui| {
                         if let Some(st) = UI_STATE.with(|cell| cell.borrow().clone()) {
                             show_toast(&ui, &st, msg, TOAST_SHORT);
                         }
                     });
+                    if let Some(process) = process {
+                        process.wait();
+                    }
                 }
             });
         }
@@ -281,7 +288,7 @@ thread_local! {
     static UI_STATE: RefCell<Option<Shared>> = const { RefCell::new(None) };
 }
 
-fn start_collector(st: &Shared, weak: &slint::Weak<AppWindow>) {
+fn start_collector(st: &Shared, weak: &slint::Weak<AppWindow>) -> CollectorHandle {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
@@ -317,7 +324,7 @@ fn start_collector(st: &Shared, weak: &slint::Weak<AppWindow>) {
             scheduled.store(false, Ordering::Release);
         }
         ok
-    });
+    })
 }
 
 fn deliver_snapshot(ui: &AppWindow, snapshot: TelemetrySnapshot, captured_at: Instant) {

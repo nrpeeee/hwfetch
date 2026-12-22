@@ -84,13 +84,39 @@ pub fn amd_tctl_offset(cpu_name: &str) -> f64 {
     let has = |l: &[&str]| l.iter().any(|m| contains_model_token(&n, m));
     if has(&["1600X", "1700X", "1800X"]) {
         20.0
-    } else if has(&["1950X", "1920X", "1900X", "2950X"]) {
+    } else if has(&["1950X", "1920X", "1900X", "2920X", "2950X", "2970WX", "2990WX"]) {
         27.0
-    } else if has(&["2700X", "2600X", "2970WX", "2990WX"]) {
+    } else if has(&["2700X", "2600X"]) {
         10.0
     } else {
         0.0
     }
+}
+
+// ---------- Dell SMM fans ----------
+
+/// Older Dell BIOSes report fan speed in units of this many RPM.
+const DELL_FAN_UNIT_RPM: f64 = 30.0;
+/// A nominal speed above this can only be plain RPM (dell-smm-hwmon's I8K_FAN_RPM_THRESHOLD).
+const DELL_NOMINAL_RPM_THRESHOLD: u64 = 1000;
+
+/// Factor that turns a raw Dell fan speed into RPM, judged from the nominal speeds the BIOS
+/// lists for its fan states, as dell-smm-hwmon does. Without any usable nominal speed the
+/// reading is taken as RPM, which is what current machines report.
+pub fn dell_fan_multiplier(nominal: &[u64]) -> f64 {
+    match nominal.iter().max() {
+        Some(&max) if max > 0 && max <= DELL_NOMINAL_RPM_THRESHOLD => DELL_FAN_UNIT_RPM,
+        _ => 1.0,
+    }
+}
+
+// ---------- CPU performance counters ----------
+
+/// `Processor Information` instance name ("group,number") -> its two numbers. The totals
+/// ("0,_Total", "_Total") are not processors and give `None`.
+pub fn processor_instance(name: &str) -> Option<(u32, u32)> {
+    let (group, number) = name.split_once(',')?;
+    Some((group.parse().ok()?, number.parse().ok()?))
 }
 
 // ---------- GPU performance counters ----------
@@ -181,6 +207,17 @@ pub struct SioChip {
     pub fans: usize,
     /// ITE IT8665E / IT8625E keep the sixth fan counter in alternate registers.
     pub alt_sixth_fan: bool,
+}
+
+impl SioFamily {
+    /// Index of the tachometer wired to the CPU_FAN header. Nuvoton's first counter is SYSFANIN
+    /// and its second CPUFANIN; on ITE chips the first one is the CPU fan.
+    pub fn cpu_fan_index(self) -> usize {
+        match self {
+            SioFamily::Nuvoton => 1,
+            SioFamily::Ite => 0,
+        }
+    }
 }
 
 /// Mask applied to a Nuvoton chip ID before matching (low 3 bits are the revision).
@@ -443,7 +480,9 @@ mod tests {
     fn tctl_offsets_match_the_known_models() {
         assert_eq!(amd_tctl_offset("AMD Ryzen 7 1700X Eight-Core Processor"), 20.0);
         assert_eq!(amd_tctl_offset("AMD Ryzen 7 2700X"), 10.0);
-        assert_eq!(amd_tctl_offset("AMD Ryzen Threadripper 2990WX"), 10.0);
+        for model in ["2920X", "2950X", "2970WX", "2990WX"] {
+            assert_eq!(amd_tctl_offset(&format!("AMD Ryzen Threadripper {model} Processor")), 27.0);
+        }
         assert_eq!(amd_tctl_offset("AMD Ryzen Threadripper 1950X"), 27.0);
         assert_eq!(amd_tctl_offset("AMD Ryzen 7 9800X3D 8-Core Processor"), 0.0);
     }
@@ -517,6 +556,30 @@ mod tests {
         assert_eq!(nuvoton_chip(0xC560).unwrap().fans, 5);
         assert_eq!(nuvoton_chip(0xD352).unwrap().fans, 6);
         assert_eq!(nuvoton_chip(0xD802).unwrap().fans, 7);
+    }
+
+    #[test]
+    fn cpu_fan_header_depends_on_the_chip_family() {
+        assert_eq!(nuvoton_chip(0xD42B).unwrap().family.cpu_fan_index(), 1);
+        assert_eq!(ite_chip(0x8688).unwrap().family.cpu_fan_index(), 0);
+    }
+
+    #[test]
+    fn processor_instances_parse_and_totals_are_skipped() {
+        assert_eq!(processor_instance("0,11"), Some((0, 11)));
+        assert_eq!(processor_instance("1,0"), Some((1, 0)));
+        assert_eq!(processor_instance("0,_Total"), None);
+        assert_eq!(processor_instance("_Total"), None);
+        assert_eq!(processor_instance("0,1,2"), None);
+    }
+
+    #[test]
+    fn dell_fan_multiplier_follows_the_nominal_speeds() {
+        assert_eq!(dell_fan_multiplier(&[0, 2500, 4900]), 1.0); // already RPM
+        assert_eq!(dell_fan_multiplier(&[0, 83, 163]), 30.0); // units of 30 RPM
+        assert_eq!(dell_fan_multiplier(&[0, 1000]), 30.0);
+        assert_eq!(dell_fan_multiplier(&[]), 1.0); // BIOS does not say
+        assert_eq!(dell_fan_multiplier(&[0, 0]), 1.0);
     }
 
     #[test]

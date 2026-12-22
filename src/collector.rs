@@ -1,6 +1,7 @@
 //! Background telemetry collector.
 
 use super::*;
+use std::sync::mpsc;
 
 // ---- timing / cadence (previously bare literals scattered through the loop) ----
 const LOOP_INTERVAL: Duration = Duration::from_millis(500);
@@ -78,21 +79,48 @@ const DELL_MAX_FAILED_POLLS: u32 = 10;
 const WMI_ROOT_NAMESPACE: &str = r"root\WMI";
 
 
+/// How long closing the app waits for the collector to finish its tick and release the hardware.
+/// Bounded, so a hung WMI or driver call cannot keep the process alive.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Stops the collector thread when dropped and waits until its readers are closed. Without this
+/// the process would end mid-poll and the Super I/O chip could stay in configuration mode or on
+/// another register bank (see `SuperIo`'s `Drop`).
+pub struct CollectorHandle {
+    /// Never sent on: dropping it is the stop signal, which also ends the sleep between ticks.
+    stop: Option<mpsc::Sender<()>>,
+    /// Disconnects once the thread has dropped its `Collector`.
+    done: mpsc::Receiver<()>,
+}
+
+impl Drop for CollectorHandle {
+    fn drop(&mut self) {
+        self.stop = None;
+        let _ = self.done.recv_timeout(SHUTDOWN_TIMEOUT);
+    }
+}
+
 /// Spawns the collector thread. Every snapshot is handed to `deliver`; the thread stops when
-/// `deliver` returns `false` (the window is gone).
-pub fn spawn_collector(mut deliver: impl FnMut(TelemetrySnapshot) -> bool + Send + 'static) {
+/// `deliver` returns `false` (the window is gone) or the returned handle is dropped.
+pub fn spawn_collector(mut deliver: impl FnMut(TelemetrySnapshot) -> bool + Send + 'static) -> CollectorHandle {
+    let (stop, stopped) = mpsc::channel::<()>();
+    let (done_tx, done) = mpsc::channel::<()>();
     thread::spawn(move || {
+        // Declared before the collector, so it is dropped after it, also when a tick panics.
+        let _done = done_tx;
         // Built inside the thread: several members (COM/WMI, PDH handles) are not Send.
         let mut collector = Collector::new();
-        loop {
+        let mut wait = Duration::ZERO;
+        while stopped.recv_timeout(wait) == Err(mpsc::RecvTimeoutError::Timeout) {
             let started = Instant::now();
             if !deliver(collector.tick()) {
                 break; // UI closed
             }
-            // Sleep only for what is left of the period, so slow ticks don't add to it.
-            thread::sleep(LOOP_INTERVAL.saturating_sub(started.elapsed()));
+            // Wait only for what is left of the period, so slow ticks don't add to it.
+            wait = LOOP_INTERVAL.saturating_sub(started.elapsed());
         }
     });
+    CollectorHandle { stop: Some(stop), done }
 }
 
 /// Everything the collector needs between ticks.
@@ -533,23 +561,22 @@ impl Collector {
 
     /// One full sampling pass. Order matters: later steps only fill gaps left by earlier ones.
     fn tick(&mut self) -> TelemetrySnapshot {
-        let mut ps = self.sample_pdh();
+        let gpu = self.nvml.as_ref().and_then(read_nvml);
+        // PDH GPU counters are the vendor-neutral fallback for whenever NVML has no data.
+        let mut ps = self.sample_pdh(gpu.is_none());
         let cores = std::mem::take(&mut ps.cores);
         self.refresh_local_ip();
         let (avg_ghz, max_ghz) = clock_stats(&cores);
         self.raise_peak_ceiling(max_ghz);
 
         let direct = self.direct.poll(&self.topo, &self.cpu_name);
-        let gpu = self.nvml.as_ref().and_then(read_nvml);
         let live = self.merge_live(&ps, direct.as_ref(), gpu.as_ref());
         let native = self.native_rows(&live, direct.as_ref(), gpu.as_ref());
         self.build_snapshot(ps, cores, (avg_ghz, max_ghz), native, live)
     }
 
-    fn sample_pdh(&mut self) -> PdhSample {
+    fn sample_pdh(&mut self, want_gpu: bool) -> PdhSample {
         let (topo, hybrid) = (&self.topo, self.has_hybrid);
-        // PDH GPU counters are the vendor-neutral fallback; skip them when NVML is available.
-        let want_gpu = self.nvml.is_none();
         self.pdh.as_mut().map(|p| p.sample(topo, hybrid, want_gpu)).unwrap_or_default()
     }
 
@@ -872,15 +899,15 @@ fn apply_pdh_gpu(live: &mut LiveSensors, ps: &PdhSample) {
 }
 
 /// Super I/O fills gaps only: board temperature from the system input, CPU temperature from
-/// PECI (preferred) or the socket sensor, and the CPU fan from the first tachometer (the
-/// CPU_FAN header on practically every board).
+/// PECI (preferred) or the socket sensor, and the CPU fan from the tachometer that the chip
+/// family wires to the CPU_FAN header.
 fn apply_superio(live: &mut LiveSensors, reading: Option<&SuperIoReading>) {
     let Some(r) = reading else { return };
     let temp_for = |role: SioTempRole| r.temps.iter().find(|t| t.role == Some(role)).map(|t| t.celsius);
     live.board_temp = live.board_temp.or(temp_for(SioTempRole::System));
     live.cpu_temp = live.cpu_temp.or(temp_for(SioTempRole::CpuPackage)).or(temp_for(SioTempRole::CpuSocket));
-    let first_fan = r.fans.iter().find(|f| f.index == 0).map(|f| f.rpm);
-    live.cpu_fan = live.cpu_fan.or(first_fan);
+    let cpu_fan = r.fans.iter().find(|f| f.is_cpu).map(|f| f.rpm);
+    live.cpu_fan = live.cpu_fan.or(cpu_fan);
 }
 
 /// Dell SMM fills only the gaps left by PawnIO / NVML / Super I/O.
@@ -910,6 +937,10 @@ fn apply_direct_cpu(live: &mut LiveSensors, direct: Option<&CpuDirectReading>) {
 
 fn direct_cpu_rows(r: &CpuDirectReading) -> Vec<InfoRow> {
     let mut rows = Vec::new();
+    // The only temperature AMD and Zhaoxin CPUs report.
+    if let Some(t) = r.pkg_temp {
+        rows.push(row("CPU Package temp", fmt_temp(t)));
+    }
     if let Some(t) = r.core_max {
         rows.push(row("CPU Core max temp", fmt_temp(t)));
     }

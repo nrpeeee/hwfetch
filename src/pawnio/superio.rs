@@ -124,7 +124,8 @@ pub(crate) struct SioTemp {
 #[derive(Clone, Debug)]
 pub(crate) struct SioFan {
     pub(crate) label: String,
-    pub(crate) index: usize,
+    /// True for the tachometer on the CPU_FAN header.
+    pub(crate) is_cpu: bool,
     pub(crate) rpm: f64,
 }
 
@@ -521,7 +522,8 @@ impl SuperIo {
         for (i, reg) in NUVOTON_FAN_REGS.iter().enumerate().take(d.chip.fans) {
             let rpm = self.nuvoton_read_word(d, *reg).and_then(nuvoton_fan_rpm);
             if let Some(rpm) = rpm {
-                out.fans.push(SioFan { label: format!("{} fan {}", d.chip.name, i + 1), index: i, rpm });
+                let is_cpu = i == d.chip.family.cpu_fan_index();
+                out.fans.push(SioFan { label: format!("{} fan {}", d.chip.name, i + 1), is_cpu, rpm });
             }
         }
         // Leave the bank selector at 0 for whoever uses the chip next (ACPI methods, other tools).
@@ -567,7 +569,8 @@ impl SuperIo {
             }
             let (Some(lo), Some(hi)) = (self.ite_read(d, lows[i]), self.ite_read(d, highs[i])) else { continue };
             if let Some(rpm) = ite_fan_rpm(u16::from(hi) << 8 | u16::from(lo)) {
-                out.fans.push(SioFan { label: format!("{} fan {}", d.chip.name, i + 1), index: i, rpm });
+                let is_cpu = i == d.chip.family.cpu_fan_index();
+                out.fans.push(SioFan { label: format!("{} fan {}", d.chip.name, i + 1), is_cpu, rpm });
             }
         }
     }
@@ -578,12 +581,16 @@ fn env_flag(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|v| !v.is_empty() && v != "0")
 }
 
+/// Bus lock attempts (25 ms each) before the cleanup below is given up.
+const DROP_LOCK_ATTEMPTS: u32 = 20;
+
 /// An ITE chip on slot 1 is deliberately left in MB PnP configuration mode while the reader
 /// lives (see `try_ite`); take it out again when the reader goes away.
 impl Drop for SuperIo {
     fn drop(&mut self) {
         if self.devices.iter().any(|d| d.chip.family == SioFamily::Ite && d.slot == 1)
-            && let Some(_bus) = NamedMutexGuard::isa_bus()
+            // There is no next poll to make up for a busy bus, so try a few times.
+            && let Some(_bus) = (0..DROP_LOCK_ATTEMPTS).find_map(|_| NamedMutexGuard::isa_bus())
             && self.select_slot(1)
         {
             self.exit_ite();
