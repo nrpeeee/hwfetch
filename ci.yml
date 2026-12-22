@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+# A newer push to the same pull request supersedes the older run; pushes to branches run in full.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # The decoders, parsers and thresholds have no Windows dependencies, so they are tested on
+  # Linux too (the same command works in WSL).
+  core-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy -p hwfetch-core --all-targets --locked -- -D warnings
+      - run: cargo test -p hwfetch-core --locked
+
+  # The app itself: lint, test and a release build, with the exe kept as an artifact.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked
+      # Inno Setup is preinstalled on windows-latest: compiling the script catches syntax errors,
+      # missing source files and Pascal code mistakes on every pull request.
+      - name: Build installer
+        shell: pwsh
+        run: |
+          # `cargo pkgid` ends in "#1.0.0" or "#hwfetch@1.0.0" depending on the checkout folder name.
+          $ver = (cargo pkgid -p hwfetch).Split('#')[-1].Split('@')[-1]
+          iscc "/DAppVer=$ver" installer\HWFetch.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hwfetch-exe
+          path: target/release/hwfetch.exe

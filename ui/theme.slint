@@ -1,0 +1,62 @@
+// Design tokens: colors, fonts, spacing and type scale.
+// Everything visual that is "a constant" lives here so widgets never hard-code a palette.
+import "../fonts/Tektur-VariableFont_wdth,wght.ttf";
+import "../fonts/InterTabular-Variable.ttf";
+import "../fonts/Inter-VariableFont_opsz,wght.ttf";
+
+export global T {
+    // Fonts. Inter is embedded in the exe and is the window's default font (see main.slint).
+    // If it ever fails to load, Slint falls back to the system UI font, which is Segoe UI on Windows.
+    // Tektur is only for the wordmark and the gauge number; view.rs sizes the wordmark for it.
+    out property <string> font-display: "Tektur";
+
+    // Inter with equal-width digits, for live numbers, so they do not shift between samples.
+    // (Slint cannot switch on a font's "tnum" feature.) Made from the Inter file above: Latin subset,
+    // digits mapped to their tabular forms. Missing file = Segoe UI, whose digits are equal width too.
+    out property <string> font-num: "Inter Tabular";
+
+    // Surfaces. `bg` and `purple` are repeated in src/titlebar.rs; change them together.
+    out property <color> bg: #000000;
+    out property <color> card: #101011;
+    out property <color> raised: #1c1c1e;        // hover, active tab
+    out property <color> pressed: #28282b;
+    out property <color> border: #262629;
+    out property <color> border-hi: #45454b;
+
+    // Text roles
+    out property <color> text: #ededed;
+    out property <color> label: #a1a1a6;
+    out property <color> muted: #85858b;
+    out property <color> on-accent: #ffffff;     // text on a purple selection
+
+    // Accent: live data, selection and keyboard focus only.
+    out property <color> purple: #8a2be2;        // fills
+    out property <color> purple-hi: #b45cff;     // thin lines and focus rings
+    out property <color> purple-wash: #8a2be240; // area under a history graph
+
+    // Meaning
+    out property <color> hot: #e5484d;           // over temperature / over limit
+    out property <color> warn: #e0a03c;          // sensors need attention
+
+    // Data marks
+    out property <color> track: #28282b;
+    out property <color> grid: #202023;
+    out property <color> ecore: #8e8e95;
+
+    // spacing scale (4px grid)
+    out property <length> gap: 8px;              // between cards / sections
+    out property <length> pad: 12px;             // window and card padding
+    out property <length> row: 20px;             // one line of data
+    out property <length> title-h: 24px;         // card title line
+    out property <length> control-h: 28px;       // buttons, tabs, filter box
+    out property <length> r-card: 8px;
+    out property <length> r-control: 4px;
+
+    // type scale
+    out property <length> fs-micro: 10px;        // core labels, graph captions
+    out property <length> fs-small: 11px;        // meta
+    out property <length> fs-body: 12px;         // controls, secondary text
+    out property <length> fs-row: 13px;          // labels, values, small card titles
+    out property <length> fs-title: 16px;        // main card titles
+    out property <length> fs-figure: 20px;       // hero readings
+}

@@ -1,0 +1,667 @@
+// Reusable building blocks. Nothing here knows about application state; callers pass data in.
+import { T } from "theme.slint";
+import { RowS, SectionS, CoreS, KvS, StatS, DriveS, LiveMetricS } from "structs.slint";
+
+// Rust sends section and tile names in capitals and uses them as keys, so they are only
+// re-cased for display. Unknown names are shown as they came.
+export global Names {
+    pure public function display(raw: string) -> string {
+        raw == "SYSTEM" ? "System" :
+        raw == "PROCESSOR" ? "Processor" :
+        raw == "MAINBOARD" ? "Mainboard" :
+        raw == "GRAPHICS" ? "Graphics" :
+        raw == "MEMORY" ? "Memory" :
+        raw == "MEMORY MODULES" ? "Memory modules" :
+        raw == "STORAGE" ? "Storage" :
+        raw == "FIRMWARE / WMI" ? "Firmware / WMI" :
+        raw == "LIVE CPU" ? "Live CPU" :
+        raw == "LIVE GPU" ? "Live GPU" :
+        raw == "FANS" ? "Fans" :
+        raw == "SYSTEM & OTHER" ? "System & other" :
+        raw == "CPU TEMP" ? "CPU temp" :
+        raw == "CPU POWER" ? "CPU power" :
+        raw == "CPU FAN" ? "CPU fan" :
+        raw == "GPU TEMP" ? "GPU temp" :
+        raw == "GPU POWER" ? "GPU power" :
+        raw == "GPU FAN" ? "GPU fan" : raw
+    }
+}
+
+// Static panel: no pointer handling at all, so it never intercepts hover/scroll/clicks
+// and gives no false "clickable" hint.
+export component Card inherits Rectangle {
+    background: T.card;
+    border-radius: T.r-card;
+    border-width: 1px;
+    border-color: T.border;
+    clip: true;
+    animate border-color { duration: 120ms; }
+    @children
+}
+
+// A Card whose border lights up under the pointer. Use it only for panels the user
+// works inside (selectable text, copy buttons), e.g. the spec cards on the Details screen.
+export component InteractiveCard inherits Card {
+    border-color: hover-area.has-hover ? T.border-hi : T.border;
+    hover-area := TouchArea { }
+    @children
+}
+
+// Read-only text you can select with the mouse and copy with Ctrl+C.
+// At rest it is a plain Text, which can elide and is no Tab stop. Under the pointer (or while it
+// holds a selection) a TextInput takes its place. A TextInput alone would put an invisible stop
+// in the Tab order for every value on screen, and it cannot elide.
+export component Sel inherits HorizontalLayout {
+    in property <string> text;
+    in property <color> color: T.text;
+    in property <length> font-size: T.fs-row;
+    in property <int> font-weight: 400;
+    in property <TextVerticalAlignment> vertical-alignment;
+    in property <TextHorizontalAlignment> horizontal-alignment;
+    in property <TextWrap> wrap: no-wrap;
+    min-width: 0px;
+    ta := TouchArea {
+        property <bool> active: self.has-hover || input.has-focus;
+        HorizontalLayout {
+            Text {
+                visible: !ta.active;
+                text: root.text; color: root.color; font-size: root.font-size; font-weight: root.font-weight;
+                vertical-alignment: root.vertical-alignment; horizontal-alignment: root.horizontal-alignment;
+                wrap: root.wrap; overflow: elide; min-width: 0px;
+            }
+        }
+        input := TextInput {
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            visible: ta.active;
+            enabled: ta.active;
+            read-only: true;
+            single-line: root.wrap == TextWrap.no-wrap;
+            text: root.text; color: root.color; font-size: root.font-size; font-weight: root.font-weight;
+            vertical-alignment: root.vertical-alignment; horizontal-alignment: root.horizontal-alignment;
+            wrap: root.wrap;
+            selection-background-color: T.purple;
+            selection-foreground-color: T.on-accent;
+            text-cursor-width: 0px;
+            key-pressed(event) => {
+                // Release focus on Esc and let the key bubble so AppWindow's shortcuts still see it.
+                if (event.text == Key.Escape) { self.clear-focus(); }
+                reject
+            }
+        }
+    }
+}
+
+export component Bar inherits Rectangle {
+    in property <float> ratio;
+    in property <bool> hot;
+    in property <color> fill: T.purple;
+    height: 8px;
+    background: T.track;
+    clip: true;
+    Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.ratio, 0, 1);
+        background: root.hot ? T.hot : root.fill;
+        animate width { duration: 90ms; easing: ease-out; }
+    }
+}
+
+// A Bar centered vertically in its row (replaces hand-computed `y:` offsets).
+export component RowBar inherits VerticalLayout {
+    in property <float> ratio;
+    in property <bool> hot;
+    in property <color> fill: T.purple;
+    in property <length> bar-height: 8px;
+    alignment: center;
+    horizontal-stretch: 1;
+    Bar { ratio: root.ratio; hot: root.hot; fill: root.fill; height: root.bar-height; }
+}
+
+// Icon, strong name ("CPU"), then an optional selectable model name.
+export component Title inherits HorizontalLayout {
+    in property <image> icon-img;
+    // The SVGs draw with `currentColor` (black), so they are always tinted.
+    in property <color> icon-tint: T.label;
+    in property <string> bold;
+    in property <string> name;
+    in property <length> size: T.fs-row;
+    spacing: T.gap;
+    height: T.title-h;
+    VerticalLayout {
+        alignment: center;
+        Image { source: root.icon-img; colorize: root.icon-tint; width: 18px; height: 18px; image-fit: contain; }
+    }
+    if root.bold != "": Text {
+        text: root.bold;
+        color: T.text;
+        font-size: root.size;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    Sel {
+        text: root.name;
+        font-size: root.size;
+        font-weight: 400;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+    }
+}
+
+export component ValueUnit inherits HorizontalLayout {
+    in property <string> value;
+    in property <string> unit;
+    in property <length> size: T.fs-row;
+    // Set the same width on every row of a list to line the numbers up; 0 = as wide as the unit.
+    in property <length> unit-width: 0px;
+    spacing: 4px;
+    // Plain Text, not a TextInput: these numbers repaint every sample and need no cursor/selection.
+    Text {
+        text: root.value == "" ? "—" : root.value;
+        color: root.value == "" ? T.muted : T.text;
+        font-family: T.font-num;
+        font-size: root.size;
+        font-weight: 600;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+    if (root.unit != "" && root.value != "") || root.unit-width > 0: Text {
+        min-width: root.unit-width;
+        text: root.value == "" ? "" : root.unit;
+        color: T.label;
+        font-size: root.size - 1px;
+        vertical-alignment: center;
+    }
+}
+
+export component KvRow inherits HorizontalLayout {
+    in property <KvS> kv;
+    in property <length> label-width: 92px;
+    in property <length> unit-width: 0px;
+    spacing: T.gap;
+    height: T.row;
+    Text {
+        text: root.kv.label;
+        color: T.label;
+        font-size: T.fs-row;
+        width: root.label-width;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.kv.ratio >= 0: RowBar { ratio: root.kv.ratio; }
+    if root.kv.ratio < 0: Rectangle { horizontal-stretch: 1; }
+    ValueUnit { value: root.kv.value; unit: root.kv.unit; unit-width: root.unit-width; }
+}
+
+export component StatBar inherits VerticalLayout {
+    in property <StatS> s;
+    // An empty track would read as "0", so a missing sensor (and a plain count such as the
+    // number of memory modules) gets no bar. The space stays, so rows never jump.
+    property <bool> has-bar: root.s.value != "" && !(root.s.unit == "" && root.s.ratio <= 0);
+    // 28px in all: the label sits right under its own bar, clearly apart from the next one.
+    Rectangle {
+        height: 6px;
+        if root.has-bar: Bar { width: parent.width; height: 6px; ratio: root.s.ratio; hot: root.s.hot; }
+    }
+    HorizontalLayout {
+        height: 16px;
+        Text {
+            text: root.s.label;
+            color: T.label;
+            font-size: T.fs-row;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        ValueUnit { value: root.s.value; unit: root.s.unit; }
+    }
+    Rectangle { height: 6px; }
+}
+
+// thick 270° arc gauge. It fills whatever space it is given and
+// draws a centered square face inside (side = shorter edge), so callers need no size math.
+export component Gauge inherits Rectangle {
+    in property <string> track;
+    in property <string> arc;
+    in property <string> value;
+    in property <string> unit: "%";
+    in property <string> caption: "Load";
+    property <length> side: min(root.width, root.height);
+    // Explicit geometry: the face must not feed its own size back into the parent layout.
+    VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            face := Rectangle {
+                width: root.side;
+                height: root.side;
+                Path {
+                    width: parent.width; height: parent.height;
+                    viewbox-width: 100; viewbox-height: 100;
+                    commands: root.track;
+                    stroke: T.track;
+                    stroke-width: root.side * 0.09;
+                    stroke-line-cap: round;
+                }
+                Path {
+                    width: parent.width; height: parent.height;
+                    viewbox-width: 100; viewbox-height: 100;
+                    commands: root.arc;
+                    stroke: T.purple;
+                    stroke-width: root.side * 0.09;
+                    stroke-line-cap: round;
+                }
+                // value text: centered, nudged up 3% of the face (padding-bottom 6% = shift 3%)
+                VerticalLayout {
+                    alignment: center;
+                    padding-bottom: root.side * 0.06;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        height: root.side * 0.3;
+                        Text {
+                            text: root.value == "" ? "—" : root.value;
+                            color: root.value == "" ? T.muted : T.text;
+                            font-family: T.font-display;
+                            font-size: root.side * 0.22;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        if root.unit != "" && root.value != "": Text {
+                            text: root.unit;
+                            color: T.label;
+                            font-size: root.side * 0.11;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                Text {
+                    y: root.side * 0.74;
+                    width: parent.width;
+                    text: root.caption;
+                    color: T.label;
+                    font-size: max(11px, root.side * 0.085);
+                    horizontal-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+// History graph: line + filled area over 10-second grid lines, with a dot on the newest sample.
+export component Spark inherits Rectangle {
+    in property <string> line;
+    in property <string> area;
+    in property <string> top-label;
+    // Room on the right so the "now" dot is not cut off by the frame.
+    property <length> plot-w: max(0px, root.width - 6px);
+    background: T.bg;
+    border-width: 1px;
+    border-color: T.border;
+    border-radius: T.r-control;
+    clip: true;
+    // `fit: fill` stretches each path to the box; the default keeps the viewbox's aspect ratio
+    // and would draw the graph in only a part of it.
+    Path {
+        x: 0; y: 0; width: root.plot-w; height: parent.height;
+        viewbox-width: 60; viewbox-height: 40;
+        fit: fill;
+        commands: "M10 0 V40 M20 0 V40 M30 0 V40 M40 0 V40 M50 0 V40";
+        stroke: T.grid;
+        stroke-width: 1px;
+    }
+    Path {
+        x: 0; y: 0; width: root.plot-w; height: parent.height;
+        viewbox-width: 300; viewbox-height: 60;
+        fit: fill;
+        commands: root.area;
+        fill: T.purple-wash;
+    }
+    trace := Path {
+        x: 0; y: 0; width: root.plot-w; height: parent.height;
+        viewbox-width: 300; viewbox-height: 60;
+        fit: fill;
+        commands: root.line;
+        stroke: T.purple-hi;
+        stroke-width: 1.5px;
+        stroke-line-join: round;
+    }
+    if root.line != "": Rectangle {
+        x: trace.point-at(1).x - 2.5px;
+        y: clamp(trace.point-at(1).y - 2.5px, 1px, root.height - 6px);
+        width: 5px;
+        height: 5px;
+        border-radius: 2.5px;
+        background: T.text;
+    }
+    if root.top-label != "": Rectangle {
+        x: 1px; y: 1px;
+        width: caption.preferred-width + 8px;
+        height: 14px;
+        background: T.bg;
+        caption := Text {
+            text: root.top-label;
+            color: T.muted;
+            font-size: T.fs-micro;
+        }
+    }
+}
+
+// Per-core vertical bar strip. When the cells get too narrow for their text (many threads in a
+// small window) only every fourth core is labelled, then the readings go too.
+export component CoreStrip inherits HorizontalLayout {
+    in property <[CoreS]> cores;
+    property <length> cell: root.width / max(1, root.cores.length);
+    property <bool> roomy: root.cell >= 20px;
+    property <bool> readable: root.cell >= 16px;
+    spacing: 2px;
+    for c[i] in root.cores: VerticalLayout {
+        horizontal-stretch: 1;
+        min-width: 0px;
+        preferred-width: 0px;
+        // Hidden, not removed: the strip's width must not depend on what is inside it.
+        Rectangle {
+            height: 14px;
+            Text {
+                visible: root.readable;
+                text: c.text;
+                font-family: T.font-num;
+                color: c.hot ? T.text : T.label;
+                font-size: T.fs-micro;
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 12px;
+            background: T.track;
+            clip: true;
+            Rectangle {
+                y: parent.height * (1 - clamp(c.ratio, 0, 1));
+                height: parent.height * clamp(c.ratio, 0, 1);
+                background: c.e-core ? T.ecore : T.purple;
+                animate y, height { duration: 90ms; easing: ease-out; }
+            }
+        }
+        Rectangle {
+            height: 14px;
+            Text {
+                visible: root.roomy || mod(i, 4) == 0;
+                x: root.roomy ? (parent.width - self.width) / 2 : 0px;
+                text: c.label;
+                color: T.muted;
+                font-size: T.fs-micro;
+            }
+        }
+    }
+}
+
+// Per-core clock list for the Processor tab: rows of equal-width cells, no absolute
+// positioning. Rows share the free height but stay between 22 and 34 px tall, so the
+// grid fills the card on a tall window and never clips on a short one.
+export component CoreClockGrid inherits VerticalLayout {
+    in property <[CoreS]> cores;
+    property <int> columns: root.cores.length > 24 ? 4 : 3;
+    property <int> row-count: ceil(root.cores.length / (root.columns * 1.0));
+    // Width demand: three narrow cells' worth; the bars absorb all remaining squeeze.
+    min-width: 0px;
+    preferred-width: 0px;
+    // Rows ask for their 22px minimum; extra height is shared by stretch, as before.
+    preferred-height: 0px;
+    // Rows stop at 34px, but the card around them may keep growing (free space stays below).
+    max-height: 100000px;
+    if root.cores.length == 0: VerticalLayout {
+        vertical-stretch: 1;
+        alignment: center;
+        Text {
+            text: "Per-core clock counters unavailable";
+            color: T.muted;
+            font-size: T.fs-body;
+            horizontal-alignment: center;
+        }
+    }
+    for r in root.row-count: HorizontalLayout {
+        vertical-stretch: 1;
+        min-height: 22px;
+        max-height: 34px;
+        for col in root.columns: VerticalLayout {
+            alignment: start;
+            // Every cell (even the empty ones in a short last row) asks for the same width,
+            // so columns stay aligned: label 28 + value 26 + 2 gaps of 8 + 12 right gap.
+            horizontal-stretch: 1;
+            preferred-width: 100px;
+            min-width: 78px;
+            if r * root.columns + col < root.cores.length: HorizontalLayout {
+                height: 20px;
+                spacing: 8px;
+                padding-right: 12px;
+                Text {
+                    text: root.cores[r * root.columns + col].label;
+                    color: root.cores[r * root.columns + col].e-core ? T.muted : T.label;
+                    font-size: T.fs-small;
+                    width: 28px;
+                    vertical-alignment: center;
+                }
+                RowBar {
+                    bar-height: 8px;
+                    ratio: root.cores[r * root.columns + col].ratio;
+                    // `hot` means "near its top clock" here, not over temperature: no red.
+                    fill: root.cores[r * root.columns + col].e-core ? T.ecore : T.purple;
+                }
+                Text {
+                    text: root.cores[r * root.columns + col].text;
+                    font-family: T.font-num;
+                    color: T.text;
+                    font-size: T.fs-small;
+                    width: 26px;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+export component Btn inherits Rectangle {
+    in property <string> label;
+    callback clicked;
+    height: T.control-h;
+    border-radius: T.r-control;
+    border-width: fs.has-focus ? 2px : 1px;
+    border-color: fs.has-focus ? T.purple-hi : (ta.has-hover ? T.border-hi : T.border);
+    background: ta.pressed ? T.pressed : (ta.has-hover ? T.raised : transparent);
+    animate background, border-color { duration: 120ms; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    // Keyboard: Tab / Shift+Tab reach the button, Enter or Space presses it, the border shows focus.
+    forward-focus: fs;
+    fs := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: T.pad;
+        padding-right: T.pad;
+        Text {
+            text: root.label;
+            color: T.text;
+            font-size: T.fs-body;
+            font-weight: 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// gauge + stat bars + optional history graph. Used on the dashboard and in the detail tabs.
+export component LiveCard inherits Card {
+    in property <image> icon-img;
+    // The SVGs draw with `currentColor` (black), so they are always tinted.
+    in property <color> icon-tint: T.label;
+    in property <string> bold;
+    in property <string> name;
+    // gauge track/arc/value, sub text and the optional history graph, grouped
+    in property <LiveMetricS> metric;
+    in property <string> caption: "Load";
+    in property <[StatS]> stats;
+    VerticalLayout {
+        padding: T.pad;
+        spacing: T.gap;
+        Title { icon-img: root.icon-img; icon-tint: root.icon-tint; bold: root.bold; name: root.name; size: T.fs-title; }
+        HorizontalLayout {
+            spacing: 20px;
+            vertical-stretch: 1;
+            VerticalLayout {
+                width: 180px;
+                spacing: 4px;
+                Rectangle { vertical-stretch: 0.01; }
+                // The slot only reserves space; Gauge centers its own square face inside it.
+                Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 70px;
+                    max-height: 180px;
+                    Gauge {
+                        width: parent.width;
+                        height: parent.height;
+                        track: root.metric.track;
+                        arc: root.metric.arc;
+                        value: root.metric.load;
+                        caption: root.caption;
+                    }
+                }
+                Text {
+                    text: root.metric.sub;
+                    color: T.label;
+                    font-size: T.fs-body;
+                    height: 16px;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+                Rectangle { vertical-stretch: 0.01; }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                // The graph takes the free height up to its limit; what is left centers the group.
+                Rectangle { vertical-stretch: 0.01; }
+                for s in root.stats: StatBar { s: s; }
+                if root.metric.line != "": Spark {
+                    vertical-stretch: 1;
+                    min-height: 22px;
+                    max-height: 96px;
+                    line: root.metric.line;
+                    area: root.metric.area;
+                    top-label: root.metric.spark-label;
+                }
+                Rectangle { vertical-stretch: 0.01; }
+            }
+        }
+        @children
+    }
+}
+
+// ---------- detail view pieces ----------
+// As tall as its rows; the column around it takes the free space.
+export component InfoCard inherits InteractiveCard {
+    in property <SectionS> section;
+    callback copy;
+    vertical-stretch: 0;
+    VerticalLayout {
+        padding: T.pad;
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: T.gap;
+            height: T.title-h;
+            Text {
+                text: Names.display(root.section.name);
+                color: T.text;
+                font-size: T.fs-row;
+                font-weight: 600;
+                min-width: 0px;
+                overflow: elide;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Btn { label: "Copy"; height: T.title-h; clicked => { root.copy(); } }
+        }
+        Rectangle { height: 1px; background: T.border; }
+        for r in root.section.rows: HorizontalLayout {
+            spacing: T.pad;
+            if r.label != "": Sel {
+                text: r.label;
+                color: T.label;
+                font-size: T.fs-body;
+                width: 128px;
+                wrap: word-wrap;
+                vertical-alignment: top;
+            }
+            Sel {
+                text: r.val;
+                font-size: T.fs-body;
+                horizontal-stretch: 1;
+                wrap: word-wrap;
+                vertical-alignment: top;
+            }
+        }
+    }
+}
+
+export component TabBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked;
+    height: T.control-h;
+    border-radius: T.r-control;
+    background: active ? T.raised : (ta.has-hover ? T.raised.with-alpha(0.6) : transparent);
+    border-width: fs.has-focus ? 2px : 0px;
+    border-color: T.purple-hi;
+    animate background { duration: 120ms; }
+    accessible-role: tab;
+    accessible-label: root.label;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.active;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: fs;
+    fs := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: T.pad;
+        padding-right: T.pad;
+        Text {
+            text: root.label;
+            color: root.active ? T.text : T.label;
+            font-size: T.fs-body;
+            font-weight: 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    if root.active: Rectangle {
+        x: T.pad;
+        y: parent.height - 2px;
+        width: parent.width - 2 * T.pad;
+        height: 2px;
+        background: T.purple-hi;
+    }
+}

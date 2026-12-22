@@ -1,0 +1,104 @@
+// Data shared with Rust: row/section structs (unchanged field names) plus per-card state.
+export struct RowS { label: string, val: string }
+export struct SectionS { name: string, rows: [RowS] }
+export struct CoreS { label: string, text: string, ratio: float, e-core: bool, hot: bool }
+export struct HeroS { title: string, value: string, ratio: float, hot: bool }
+// label / bold value / muted unit; ratio < 0 hides the inline bar
+export struct KvS { label: string, value: string, unit: string, ratio: float }
+// bar on top, label + value underneath
+export struct StatS { label: string, value: string, unit: string, ratio: float, hot: bool }
+export struct DriveS { name: string, size: string, value: string, unit: string, ratio: float, hot: bool }
+
+// ---------------------------------------------------------------------------
+// Domain structs: scalar groups that used to be 40+ flat AppWindow properties.
+// Rust sets one struct per card per refresh instead of 5-8 separate properties.
+// ---------------------------------------------------------------------------
+
+// Everything a gauge card (CPU / GPU / memory) shows besides its stat bars.
+// `line` empty = no history graph.
+export struct LiveMetricS { track: string, arc: string, load: string, sub: string, line: string, area: string, spark-label: string }
+// One history graph (network up / down).
+export struct SparkS { line: string, area: string }
+// CPU or GPU rail readout; empty string = sensor not available.
+export struct PowerS { watts: string, volts: string }
+// Brand card + status chip. `action` > 0 makes the chip clickable (see sensor-clicked).
+export struct BrandS { hostname: string, subtitle: string, top: string, main: string, size: length, status: string, ok: bool, action: int }
+
+// ---------------------------------------------------------------------------
+// State singletons, one per card. Models stay separate properties so Rust can keep
+// one shared VecModel per list and diff it in place (no row rebuilds, animations survive).
+// ---------------------------------------------------------------------------
+
+// Which screen is showing / which Details tab is open. Rust sets these through the
+// generated `ActiveView` / `DetailTab` enums instead of bare integers.
+export enum ActiveView { dashboard, details }
+// Keep in sync: the tab order is also encoded in `ShellState.tab-index` below, `TAB_NAMES`
+// (src/ui_glue.rs) and `detail_tab` (src/view.rs). Adding a tab means updating all of them.
+export enum DetailTab { overview, processor, graphics-memory, sensors }
+
+// App-wide shell state: which screen, which tab, the filter text, the toast line.
+export global ShellState {
+    in-out property <ActiveView> view: ActiveView.dashboard;
+    in property <[string]> tab-names;
+    in-out property <DetailTab> tab: DetailTab.overview;
+    // Position of a tab in `tab-names` (the tab bar is built from that list).
+    pure public function tab-index(t: DetailTab) -> int {
+        t == DetailTab.overview ? 0 : t == DetailTab.processor ? 1 : t == DetailTab.graphics-memory ? 2 : 3
+    }
+    in-out property <string> query;
+    in-out property <string> toast;
+    // Set by Ctrl+F; Details focuses its filter box and clears it again.
+    in-out property <bool> search-wanted;
+}
+export global BrandState { in property <BrandS> info; }
+export global MemoryState {
+    in property <LiveMetricS> metric;
+    in property <[KvS]> rows;
+    in property <[StatS]> stats;
+}
+export global BoardState {
+    in property <string> name;
+    in property <[KvS]> rows;
+    in property <StatS> temp;
+}
+export global CpuState {
+    in property <string> name;
+    in property <LiveMetricS> metric;
+    in property <[StatS]> stats;
+    in property <[CoreS]> cores;
+}
+export global GpuState {
+    in property <string> name;
+    in property <LiveMetricS> metric;
+    in property <[StatS]> stats;
+}
+export global StorageState {
+    in property <string> sub;
+    in property <[DriveS]> drives;
+}
+export global PowerState {
+    in property <PowerS> cpu;
+    in property <PowerS> gpu;
+}
+export global NetworkState {
+    in property <string> ip;
+    in property <[KvS]> rows;
+    in property <SparkS> up;
+    in property <SparkS> down;
+}
+// Optional dashboard cards that appear when the window is wide enough (see dashboard.slint).
+// An empty list hides its card: `battery` is empty on desktops, `fans` when no fan is readable.
+export global ExtrasState {
+    in property <[KvS]> system;
+    in property <[KvS]> battery;
+    in property <[KvS]> fans;
+    // e.g. "6 total" when more fans exist than fit on the card.
+    in property <string> fans-sub;
+}
+// Details screen content (hero strip + the three spec columns).
+export global DetailsState {
+    in property <[HeroS]> heroes;
+    in property <[SectionS]> col-a;
+    in property <[SectionS]> col-b;
+    in property <[SectionS]> col-c;
+}

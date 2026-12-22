@@ -1,0 +1,59 @@
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+
+slint::include_modules!();
+
+// ---- data sources (each talks to one piece of hardware / OS API) ----
+mod native; // NVML, drive SMART, topology, RAM, IP
+mod pawnio; // PawnIO driver: CPU MSR/SMN/PCI modules and the motherboard Super I/O chip
+mod pdh; // Windows performance counters (CPU, disk, network, GPU)
+mod static_info; // one-time hardware facts (WMI / registry)
+mod vendor; // laptop / OEM readers (Acer WMI, Dell SMM)
+mod wmi_types; // serde shapes of the WMI classes we query
+// ---- model and presentation ----
+mod app; // window wiring and the polling loop
+mod collector; // background sampling pipeline
+mod format; // number / temperature formatting
+mod model; // TelemetrySnapshot and friends
+mod sensors; // Sensors-tab rows and hero tiles
+mod ui_glue; // helpers that turn snapshots into Slint models
+mod titlebar; // native title bar colors (DWM)
+mod view; // dashboard card bindings
+
+// Pure decoders and thresholds live in the `hwfetch-core` crate (tested on any platform).
+use hwfetch_core::{decode, thresholds};
+
+// Shared prelude: modules pull these in with `use super::*` / `use crate::*`.
+use decode::*;
+use format::*;
+use model::*;
+use native::*;
+use pawnio::*;
+use pdh::*;
+use ui_glue::*;
+use vendor::*;
+use wmi_types::*;
+
+use collector::spawn_collector;
+use sensors::build_sensor_section;
+use thresholds::*;
+use serde::Deserialize;
+use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, VecModel};
+use static_info::{
+    collect_static_sections, drive_usage, drive_usage_text, system_drive, system_drive_row_label, StaticInfo,
+};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+use view::apply;
+use windows::core::{PCWSTR, PWSTR};
+use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
+use wmi::WMIConnection;
+
+const HISTORY_LEN: usize = 60;
+
+fn main() -> Result<(), slint::PlatformError> {
+    app::run()
+}

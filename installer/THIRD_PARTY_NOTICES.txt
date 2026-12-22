@@ -1,0 +1,44 @@
+THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
+
+HWFetch bundles or interacts with the following third-party open-source
+components. Full license texts for GPL-2.0, LGPL-2.1, OFL-1.1, MIT, and
+Apache-2.0 are included in the installation directory.
+
+1. PawnIO Driver
+   Copyright (c) 2025-2026 namazso
+   License: GNU General Public License v2.0 (GPL-2.0)
+   Website & Source: https://pawnio.eu | https://github.com/namazso/PawnIO
+   Note: The official signed PawnIO installer is bundled unmodified and
+   executed as an optional installation step to enable direct hardware
+   sensor readings. Source code is available at the repository above.
+
+2. PawnIO.Modules
+   Copyright (c) namazso and contributors
+   License: GNU Lesser General Public License v2.1 (LGPL-2.1)
+   Source: https://github.com/namazso/PawnIO.Modules
+   Note: Official signed PawnIO hardware modules are bundled unmodified in
+   binary form under {app}\modules alongside the LGPL-2.1 license text
+   (modules\COPYING). Source code is available at the repository above.
+
+3. Slint UI Toolkit
+   Copyright (c) SixtyFPS GmbH
+   License: GNU General Public License v3.0 (GPL-3.0)
+   Source: https://github.com/slint-ui/slint
+
+4. Typefaces (Tektur & Inter)
+   - Tektur: Copyright 2023 The Tektur Project Authors
+     Source: https://github.com/hyvyys/Tektur
+   - Inter: Copyright (c) 2016-2026 The Inter Project Authors
+     Source: https://github.com/rsms/inter
+   - Inter Tabular: a modified version of Inter, reduced to basic Latin
+     characters with equal-width digits as the default. Same copyright and
+     license as Inter.
+   License: SIL Open Font License, Version 1.1 (OFL-1.1)
+   Note: Embedded in the application binary at build time. Full
+   license texts are provided in licenses\LICENSE-OFL-Inter.txt and
+   licenses\LICENSE-OFL-Tektur.txt.
+
+5. Rust Crate Dependencies
+   This binary includes compiled Rust crates (including arboard, serde,
+   serde_json, wmi, winreg, ureq, nvml-wrapper, libloading, and windows-rs)
+   licensed under the MIT License and/or Apache License, Version 2.0.

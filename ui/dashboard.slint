@@ -1,0 +1,322 @@
+// Bento dashboard: brand | memory | mainboard [| system | battery | fans] / cpu | gpu /
+// storage | power | network. The bracketed cards appear one by one as the window widens.
+import { T } from "theme.slint";
+import { Card, Sel, RowBar, Title, ValueUnit, KvRow, StatBar, Spark, CoreStrip, Btn, LiveCard } from "widgets.slint";
+import { ShellState, ActiveView, BrandState, MemoryState, BoardState, CpuState, GpuState, StorageState, PowerState, NetworkState, ExtrasState, KvS, PowerS } from "structs.slint";
+
+// A compact list card for the optional top-row extras (same look as the Memory card).
+component ExtraCard inherits Card {
+    in property <image> icon-img;
+    in property <string> name;
+    in property <string> sub;
+    in property <[KvS]> rows;
+    in property <length> label-width: 74px;
+    width: 268px;
+    VerticalLayout {
+        padding: T.pad;
+        spacing: T.gap;
+        alignment: start;
+        HorizontalLayout {
+            Title { icon-img: root.icon-img; bold: root.name; horizontal-stretch: 1; }
+            if root.sub != "": Text { text: root.sub; color: T.muted; font-size: T.fs-small; vertical-alignment: center; }
+        }
+        VerticalLayout {
+            for kv in root.rows: KvRow { kv: kv; label-width: root.label-width; }
+        }
+    }
+}
+
+// One rail: name, core voltage when a sensor reports it, watts.
+component PowerRow inherits HorizontalLayout {
+    in property <string> name;
+    in property <PowerS> power;
+    height: T.row;
+    spacing: T.gap;
+    Text { text: root.name; color: T.label; font-size: T.fs-row; horizontal-stretch: 1; vertical-alignment: center; }
+    if root.power.volts != "": Text { text: root.power.volts + " V"; color: T.label; font-size: T.fs-body; vertical-alignment: center; }
+    ValueUnit { value: root.power.watts; unit: "W"; }
+}
+
+export component Dashboard inherits VerticalLayout {
+    // Forwarded by AppWindow; the dashboard owns no logic of its own.
+    callback sensor-clicked();
+    callback copy-all();
+
+    padding: T.pad;
+    spacing: T.gap;
+
+    // How many 268 px extra cards fit in the top row beside a mainboard card that still has
+    // room for its rows and temperature bar (about 550 px). Each extra needs 276 px with its gap.
+    property <int> extra-slots: root.width >= 1980px ? 3 : root.width >= 1700px ? 2 : root.width >= 1420px ? 1 : 0;
+    // Below about 1000 x 620 the fixed cards give up a little so nothing is cut off.
+    property <bool> narrow: root.width < 1000px;
+    property <bool> low: root.height < 620px;
+    property <bool> has-battery: ExtrasState.battery.length > 0;
+    // Battery outranks fans for the second slot on laptops; desktops give that slot to fans.
+    property <int> fans-slot: root.has-battery ? 3 : 2;
+
+    // ---------------- ROW 1: brand | memory | mainboard ----------------
+    HorizontalLayout {
+        spacing: T.gap;
+        height: 148px;
+
+        Card {
+            width: 280px;
+            VerticalLayout {
+                padding: T.pad;
+                alignment: center;
+                Text {
+                    text: BrandState.info.top;
+                    color: T.text;
+                    font-family: T.font-display;
+                    font-size: T.fs-title;
+                    font-weight: 600;
+                    height: T.row;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: BrandState.info.main;
+                    color: T.text;
+                    font-family: T.font-display;
+                    font-size: BrandState.info.size;
+                    font-weight: 600;
+                    letter-spacing: 3px;
+                    // The face's own line box is much taller than its capitals.
+                    height: BrandState.info.size * 1.15;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                status-chip := Rectangle {
+                    height: T.row;
+                    border-radius: T.r-control;
+                    border-width: status-fs.has-focus ? 2px : 0px;
+                    border-color: T.purple-hi;
+                    background: (BrandState.info.action > 0 && ShellState.toast == "" && status-ta.has-hover) ? T.raised : transparent;
+                    // The role must be constant; a chip with no action is a disabled button instead.
+                    accessible-role: button;
+                    accessible-enabled: BrandState.info.action > 0 && ShellState.toast == "";
+                    accessible-label: BrandState.info.status;
+                    accessible-action-default => {
+                        if (BrandState.info.action > 0 && ShellState.toast == "") {
+                            root.sensor-clicked();
+                        }
+                    }
+                    forward-focus: status-fs;
+                    status-fs := FocusScope {
+                        enabled: BrandState.info.action > 0 && ShellState.toast == "";
+                        key-pressed(event) => {
+                            if (event.text == Key.Return || event.text == " ") {
+                                root.sensor-clicked();
+                                return accept;
+                            }
+                            reject
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: T.gap;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 6px; height: 6px;
+                                border-radius: 3px;
+                                // Live and complete, or something the user can fix.
+                                background: BrandState.info.ok && BrandState.info.action == 0 ? T.purple-hi : T.warn;
+                            }
+                        }
+                        Text {
+                            text: ShellState.toast != "" ? ShellState.toast : (BrandState.info.action > 0 ? BrandState.info.status : BrandState.info.hostname + "  ·  " + BrandState.info.status);
+                            color: ShellState.toast != "" || BrandState.info.action > 0 ? T.text : T.label;
+                            font-size: T.fs-body;
+                            vertical-alignment: center;
+                            min-width: 0px;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                    // Always present (Slint cannot read properties of an element inside an `if`); disabled
+                    // when there is nothing to click, so it neither reports hover nor shows the cursor.
+                    status-ta := TouchArea {
+                        enabled: BrandState.info.action > 0 && ShellState.toast == "";
+                        mouse-cursor: pointer;
+                        clicked => { root.sensor-clicked(); }
+                    }
+                }
+                Rectangle { height: 8px; }
+                HorizontalLayout {
+                    spacing: T.gap;
+                    Btn { label: "Details"; horizontal-stretch: 1; clicked => { ShellState.view = ActiveView.details; } }
+                    Btn { label: "Copy all"; horizontal-stretch: 1; clicked => { root.copy-all(); } }
+                }
+            }
+        }
+
+        Card {
+            width: root.narrow ? 236px : 268px;
+            VerticalLayout {
+                padding: T.pad;
+                spacing: T.gap;
+                alignment: start;
+                Title { icon-img: @image-url("../icons/memory-stick.svg"); bold: "Memory"; }
+                VerticalLayout {
+                    for kv in MemoryState.rows: KvRow { kv: kv; label-width: 64px; unit-width: 18px; }
+                }
+            }
+        }
+
+        Card {
+            horizontal-stretch: 1;
+            VerticalLayout {
+                padding: T.pad;
+                spacing: T.gap;
+                alignment: start;
+                Title { icon-img: @image-url("../icons/circuit-board.svg"); bold: "Board"; name: BoardState.name; }
+                HorizontalLayout {
+                    spacing: 20px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        for kv in BoardState.rows: HorizontalLayout {
+                            height: T.row;
+                            spacing: T.gap;
+                            Text { text: kv.label; color: T.label; font-size: T.fs-row; width: 80px; vertical-alignment: center; }
+                            Sel { text: kv.value; font-size: T.fs-row; vertical-alignment: center; horizontal-stretch: 1; }
+                        }
+                    }
+                    // An empty reading is not worth clipping the board's own data for.
+                    if !root.narrow || BoardState.temp.value != "": VerticalLayout {
+                        preferred-width: 230px;
+                        min-width: 112px;
+                        horizontal-stretch: 0.6;
+                        alignment: center;
+                        StatBar { s: BoardState.temp; }
+                    }
+                }
+            }
+        }
+
+        if root.extra-slots >= 1 && ExtrasState.system.length > 0: ExtraCard {
+            icon-img: @image-url("../icons/monitor.svg");
+            name: "System";
+            rows: ExtrasState.system;
+        }
+        if root.extra-slots >= 2 && root.has-battery: ExtraCard {
+            icon-img: @image-url("../icons/battery.svg");
+            name: "Battery";
+            rows: ExtrasState.battery;
+        }
+        if root.extra-slots >= root.fans-slot && ExtrasState.fans.length > 0: ExtraCard {
+            icon-img: @image-url("../icons/fan.svg");
+            name: "Fans";
+            sub: ExtrasState.fans-sub;
+            rows: ExtrasState.fans;
+            // Fan names ("CPU fan", "Fan 3") are longer than the other cards' labels; RPM values are short.
+            label-width: 120px;
+        }
+    }
+
+    // ---------------- ROW 2: cpu | gpu ----------------
+    HorizontalLayout {
+        spacing: T.gap;
+        vertical-stretch: 1;
+
+        LiveCard {
+            horizontal-stretch: 1;
+            preferred-width: 100px;
+            icon-img: @image-url("../icons/cpu.svg"); bold: "CPU"; name: CpuState.name;
+            metric: CpuState.metric;
+            stats: CpuState.stats;
+            CoreStrip { height: root.low ? 44px : 56px; cores: CpuState.cores; }
+        }
+
+        LiveCard {
+            horizontal-stretch: 1;
+            preferred-width: 100px;
+            icon-img: @image-url("../icons/gpu.svg"); bold: "GPU"; name: GpuState.name;
+            metric: GpuState.metric;
+            stats: GpuState.stats;
+        }
+    }
+
+    // ---------------- ROW 3: storage | power | network ----------------
+    HorizontalLayout {
+        spacing: T.gap;
+        height: 156px;
+
+        Card {
+            horizontal-stretch: 1.25;
+            preferred-width: 100px;
+            VerticalLayout {
+                padding: T.pad;
+                spacing: T.gap;
+                alignment: start;
+                HorizontalLayout {
+                    spacing: T.pad;
+                    Title { icon-img: @image-url("../icons/hard-drive.svg"); bold: "Storage"; horizontal-stretch: 1; }
+                    Text { text: StorageState.sub; color: T.muted; font-size: T.fs-small; vertical-alignment: center; min-width: 0px; overflow: elide; }
+                }
+                VerticalLayout {
+                    for d in StorageState.drives: HorizontalLayout {
+                        height: T.row;
+                        spacing: T.gap;
+                        Sel { text: d.name; color: T.label; font-size: T.fs-row; horizontal-stretch: 1.3; vertical-alignment: center; }
+                        Text { text: d.size; color: T.label; font-size: T.fs-row; width: 48px; vertical-alignment: center; }
+                        // No reading and no usage: leave the space empty instead of showing "0".
+                        if d.value != "" || d.ratio > 0: RowBar { ratio: d.ratio; hot: d.hot; min-width: 32px; }
+                        if d.value == "" && d.ratio <= 0: Rectangle { horizontal-stretch: 1; }
+                        ValueUnit { value: d.value; unit: d.unit; width: 56px; alignment: end; }
+                    }
+                }
+            }
+        }
+
+        Card {
+            width: 180px;
+            VerticalLayout {
+                padding: T.pad;
+                spacing: T.gap;
+                alignment: start;
+                Title { icon-img: @image-url("../icons/plug.svg"); bold: "Power"; }
+                VerticalLayout {
+                    PowerRow { name: "CPU"; power: PowerState.cpu; }
+                    PowerRow { name: "GPU"; power: PowerState.gpu; }
+                }
+            }
+        }
+
+        Card {
+            // In a small window the drive names need the width more than the graphs do.
+            horizontal-stretch: root.narrow ? 0 : 1;
+            preferred-width: root.narrow ? 272px : 100px;
+            VerticalLayout {
+                padding: T.pad;
+                spacing: T.gap;
+                HorizontalLayout {
+                    spacing: T.pad;
+                    Title { icon-img: @image-url("../icons/wifi.svg"); bold: "Network"; horizontal-stretch: 0; }
+                    Sel {
+                        text: NetworkState.ip;
+                        color: T.label;
+                        font-size: T.fs-row;
+                        vertical-alignment: center;
+                        horizontal-alignment: right;
+                        horizontal-stretch: 1;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        width: 172px;
+                        alignment: start;
+                        for kv in NetworkState.rows: KvRow { kv: kv; label-width: 68px; unit-width: 30px; }
+                    }
+                    VerticalLayout {
+                        spacing: 4px;
+                        horizontal-stretch: 1;
+                        Spark { vertical-stretch: 1; min-height: 14px; line: NetworkState.up.line; area: NetworkState.up.area; top-label: "Up"; }
+                        Spark { vertical-stretch: 1; min-height: 14px; line: NetworkState.down.line; area: NetworkState.down.area; top-label: "Down"; }
+                    }
+                }
+            }
+        }
+    }
+}

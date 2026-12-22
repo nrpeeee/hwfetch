@@ -1,0 +1,251 @@
+// Details screen: header + tabs + filter, hero strip, live cards, spec/sensor columns.
+import { ScrollView } from "std-widgets.slint";
+import { T } from "theme.slint";
+import { Card, Sel, Bar, CoreClockGrid, Title, Btn, LiveCard, InfoCard, TabBtn, Names } from "widgets.slint";
+import { ShellState, DetailTab, ActiveView, BrandState, MemoryState, CpuState, GpuState, DetailsState } from "structs.slint";
+
+export component Details inherits VerticalLayout {
+    callback copy-all();
+    callback save-clicked();
+    callback copy-section(string);
+    callback tab-selected(int);
+    callback query-edited(string);
+
+    // True when filtering (or no data yet) leaves all three spec columns empty.
+    property <bool> no-results: DetailsState.col-a.length == 0 && DetailsState.col-b.length == 0 && DetailsState.col-c.length == 0;
+    // Processor tab: tall enough for every core row. Both live rows stop growing at 320px so the
+    // gauges stay in proportion; extra height goes below the spec cards.
+    property <length> cpu-min: max(212px, 60px + ceil(CpuState.cores.length / (CpuState.cores.length > 24 ? 4.0 : 3.0)) * 22px);
+    // Ctrl+F support: works whether Details is already open or is created by the shortcut.
+    // The flag is cleared when the filter box loses focus (see `search` below) or by AppWindow
+    // when the view changes, never here, so the request survives either start-up order.
+    property <bool> search-requested: ShellState.search-wanted;
+    changed search-requested => {
+        if (ShellState.search-wanted) { search.focus(); }
+    }
+    init => {
+        if (ShellState.search-wanted) { search.focus(); }
+    }
+
+    // The scroll area runs to the window edge so its scroll bar sits in the margin and the cards
+    // line up with the header; everything above it carries the right margin itself.
+    padding: T.pad;
+    padding-right: 0px;
+    spacing: T.gap;
+
+    HorizontalLayout {
+        padding-right: T.pad;
+        Card {
+            height: 88px;
+            VerticalLayout {
+                padding: T.pad;
+                spacing: T.gap;
+                HorizontalLayout {
+                    spacing: T.gap;
+                    Btn { label: "‹  Dashboard"; clicked => { ShellState.view = ActiveView.dashboard; } }
+                    Rectangle { width: 4px; }
+                    Sel { text: BrandState.info.hostname; font-size: T.fs-title; font-weight: 600; vertical-alignment: center; }
+                    Sel { text: BrandState.info.subtitle; color: T.label; font-size: T.fs-row; vertical-alignment: center; horizontal-stretch: 1; }
+                    if ShellState.toast != "": Text {
+                        text: ShellState.toast;
+                        color: T.text;
+                        font-size: T.fs-body;
+                        min-width: 0px;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                    Btn { label: "Copy all"; clicked => { root.copy-all(); } }
+                    Btn { label: "Save .txt"; clicked => { root.save-clicked(); } }
+                }
+                HorizontalLayout {
+                    spacing: 4px;
+                    for name[i] in ShellState.tab-names: TabBtn {
+                        label: name;
+                        active: i == ShellState.tab-index(ShellState.tab);
+                        clicked => { root.tab-selected(i); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Rectangle {
+                        width: 212px;
+                        height: T.control-h;
+                        border-radius: T.r-control;
+                        background: T.bg;
+                        border-width: search.has-focus ? 2px : 1px;
+                        border-color: search.has-focus ? T.purple-hi : T.border;
+                        search := TextInput {
+                            accessible-label: "Filter sensors and specs";
+                            x: 8px;
+                            width: parent.width - 16px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            color: T.text;
+                            font-size: T.fs-body;
+                            selection-background-color: T.purple;
+                            selection-foreground-color: T.on-accent;
+                            text <=> ShellState.query;
+                            edited => { root.query-edited(self.text); }
+                            changed has-focus => {
+                                if (!self.has-focus) { ShellState.search-wanted = false; }
+                            }
+                        }
+                        if ShellState.query == "" && !search.has-focus: Text {
+                            x: 8px;
+                            text: "Filter";
+                            color: T.muted;
+                            font-size: T.fs-body;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (ShellState.tab == DetailTab.overview || ShellState.tab == DetailTab.sensors) && DetailsState.heroes.length > 0: HorizontalLayout {
+        padding-right: T.pad;
+        spacing: T.gap;
+        height: 60px;
+        for h in DetailsState.heroes: Card {
+            horizontal-stretch: 1;
+            preferred-width: 100px;
+            VerticalLayout {
+                padding: T.pad;
+                spacing: 4px;
+                HorizontalLayout {
+                    height: T.title-h;
+                    spacing: T.gap;
+                    // The title elides first; the reading keeps its width on narrow windows.
+                    Text { text: Names.display(h.title); color: T.label; font-size: T.fs-row; min-width: 0px; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; }
+                    Sel { text: h.value; color: h.hot ? T.hot : T.text; font-size: T.fs-figure; font-weight: 600; horizontal-alignment: right; vertical-alignment: center; horizontal-stretch: 0; }
+                }
+                Bar { ratio: h.ratio; hot: h.hot; }
+            }
+        }
+    }
+
+    sv := ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            spacing: T.gap;
+            padding-right: T.pad;
+            min-height: sv.visible-height;
+
+            // PROCESSOR tab: live CPU + every core
+            if ShellState.tab == DetailTab.processor: HorizontalLayout {
+                spacing: T.gap;
+                vertical-stretch: 3;
+                min-height: root.cpu-min;
+                max-height: max(320px, root.cpu-min);
+                LiveCard {
+                    horizontal-stretch: 1;
+                    preferred-width: 100px;
+                    icon-img: @image-url("../icons/cpu.svg"); bold: "CPU"; name: CpuState.name;
+                    metric: CpuState.metric;
+                    stats: CpuState.stats;
+                }
+                Card {
+                    horizontal-stretch: 1;
+                    // Half the row, so the per-core bars keep a usable width in small windows.
+                    min-width: (root.width - 2 * T.pad - T.gap) / 2;
+                    VerticalLayout {
+                        padding: T.pad;
+                        spacing: T.gap;
+                        Title { icon-img: @image-url("../icons/zap.svg"); bold: "Core clocks"; name: "GHz"; size: T.fs-title; }
+                        CoreClockGrid { vertical-stretch: 1; cores: CpuState.cores; }
+                    }
+                }
+            }
+
+            // GRAPHICS & MEMORY tab: live GPU + live memory
+            if ShellState.tab == DetailTab.graphics-memory: HorizontalLayout {
+                spacing: T.gap;
+                vertical-stretch: 3;
+                min-height: 236px;
+                max-height: 320px;
+                LiveCard {
+                    horizontal-stretch: 1;
+                    preferred-width: 100px;
+                    icon-img: @image-url("../icons/gpu.svg"); bold: "GPU"; name: GpuState.name;
+                    metric: GpuState.metric;
+                    stats: GpuState.stats;
+                }
+                LiveCard {
+                    horizontal-stretch: 1;
+                    preferred-width: 100px;
+                    icon-img: @image-url("../icons/memory-stick.svg"); bold: "Memory";
+                    metric: MemoryState.metric;
+                    stats: MemoryState.stats;
+                }
+            }
+
+            // spec / sensor cards, three equal columns
+            if !root.no-results: HorizontalLayout {
+                spacing: T.gap;
+                vertical-stretch: 2;
+                if DetailsState.col-a.length > 0: VerticalLayout {
+                    spacing: T.gap;
+                    horizontal-stretch: 1;
+                    preferred-width: 100px;
+                    min-width: 180px;
+                    for s in DetailsState.col-a: InfoCard { section: s; copy => { root.copy-section(s.name); } }
+                    Rectangle { vertical-stretch: 1; }
+                }
+                if DetailsState.col-b.length > 0: VerticalLayout {
+                    spacing: T.gap;
+                    horizontal-stretch: 1;
+                    preferred-width: 100px;
+                    min-width: 180px;
+                    for s in DetailsState.col-b: InfoCard { section: s; copy => { root.copy-section(s.name); } }
+                    Rectangle { vertical-stretch: 1; }
+                }
+                if DetailsState.col-c.length > 0: VerticalLayout {
+                    spacing: T.gap;
+                    horizontal-stretch: 1;
+                    preferred-width: 100px;
+                    min-width: 180px;
+                    for s in DetailsState.col-c: InfoCard { section: s; copy => { root.copy-section(s.name); } }
+                    Rectangle { vertical-stretch: 1; }
+                }
+            }
+
+            // Empty state: say why nothing is listed and how to get out of it.
+            if root.no-results: Card {
+                vertical-stretch: 0;
+                preferred-height: 170px;
+                max-height: 170px;
+                accessible-role: text;
+                accessible-label: ShellState.query == "" ? "Waiting for sensor data" : "No sections match the filter";
+                VerticalLayout {
+                    alignment: center;
+                    spacing: T.gap;
+                    padding: T.pad;
+                    Text {
+                        text: ShellState.query == "" ? "Waiting for sensor data…" : "No sections match “" + ShellState.query + "”";
+                        color: T.text;
+                        font-size: T.fs-row;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: ShellState.query == "" ? "Readings appear here as soon as the first scan finishes" : "The filter matches section names, labels and values. Try a shorter term.";
+                        color: T.label;
+                        font-size: T.fs-body;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    if ShellState.query != "": HorizontalLayout {
+                        alignment: center;
+                        Btn {
+                            label: "Clear filter";
+                            clicked => {
+                                ShellState.query = "";
+                                root.query-edited("");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
