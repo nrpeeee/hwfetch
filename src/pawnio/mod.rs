@@ -2,6 +2,9 @@ use crate::model::{CpuSensorState, SensorAction};
 use crate::pdh::{LOGICAL_PROCESSORS_PER_GROUP, wide};
 use hwfetch_core::decode::powershell_encoded_command;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use windows::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_GEN_FAILURE, ERROR_PATH_NOT_FOUND, WIN32_ERROR,
+};
 use windows::Win32::System::SystemInformation::GROUP_AFFINITY;
 use windows::core::PCWSTR;
 use winreg::RegKey;
@@ -39,7 +42,7 @@ impl PawnErr {
                 SensorAction::DownloadModules,
             ),
             PawnErr::NeedAdmin => (
-                "CPU sensors: click to run as admin".to_string(),
+                "Run as administrator for CPU sensors".to_string(),
                 SensorAction::RelaunchAdmin,
             ),
             PawnErr::Unsupported => (
@@ -355,6 +358,69 @@ fn pawn_dll_path() -> Option<std::path::PathBuf> {
     p.is_file().then_some(p)
 }
 
+/// What a process without administrator rights can tell about the PawnIO installation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PawnInstall {
+    NotInstalled,
+    InstalledNeedsAdmin,
+    /// The driver lets this process in.
+    Accessible,
+}
+
+impl PawnInstall {
+    fn detect() -> Self {
+        Self::classify(
+            probe_pawn_device(),
+            pawn_service_exists() || pawn_dll_path().is_some(),
+        )
+    }
+
+    /// `device` is the result of opening `\\.\PawnIO`. A missing device alone does not prove that
+    /// PawnIO is missing: the driver starts on demand, so `registered` (service or files present)
+    /// decides then.
+    fn classify(device: Result<(), WIN32_ERROR>, registered: bool) -> Self {
+        match device {
+            Ok(()) => PawnInstall::Accessible,
+            Err(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) if !registered => {
+                PawnInstall::NotInstalled
+            }
+            // Access denied, or any other failure of a driver that is there.
+            Err(_) => PawnInstall::InstalledNeedsAdmin,
+        }
+    }
+}
+
+fn probe_pawn_device() -> Result<(), WIN32_ERROR> {
+    use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    let opened = unsafe {
+        CreateFileW(
+            windows::core::w!(r"\\.\PawnIO"),
+            GENERIC_READ.0 | GENERIC_WRITE.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            None,
+        )
+    };
+    match opened {
+        Ok(handle) => {
+            let _ = unsafe { CloseHandle(handle) };
+            Ok(())
+        }
+        Err(e) => Err(WIN32_ERROR::from_error(&e).unwrap_or(ERROR_GEN_FAILURE)),
+    }
+}
+
+fn pawn_service_exists() -> bool {
+    RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SYSTEM\CurrentControlSet\Services\PawnIO")
+        .is_ok()
+}
+
 impl PawnLib {
     fn load() -> Result<std::sync::Arc<Self>, PawnErr> {
         static CACHED: std::sync::OnceLock<std::sync::Arc<PawnLib>> = std::sync::OnceLock::new();
@@ -542,6 +608,15 @@ pub(crate) fn module_search_dirs() -> Vec<std::path::PathBuf> {
 
 /// Loads PawnIO and opens one signed module by file name (shared by CPU and Dell readers).
 pub(crate) fn open_pawn_module(file: &str) -> Result<PawnModule, PawnErr> {
+    // Before looking for any file: without administrator rights an installed driver stays closed,
+    // so installing it again or downloading modules would not help.
+    if !is_elevated() {
+        match PawnInstall::detect() {
+            PawnInstall::NotInstalled => return Err(PawnErr::NoDriver),
+            PawnInstall::InstalledNeedsAdmin => return Err(PawnErr::NeedAdmin),
+            PawnInstall::Accessible => {}
+        }
+    }
     let blob_path = module_search_dirs()
         .iter()
         .map(|d| d.join(file))
@@ -658,6 +733,39 @@ impl Drop for NamedMutexGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
+
+    #[test]
+    fn a_denied_device_means_installed_and_a_missing_one_not_installed() {
+        assert_eq!(
+            PawnInstall::classify(Err(ERROR_ACCESS_DENIED), false),
+            PawnInstall::InstalledNeedsAdmin
+        );
+        assert_eq!(
+            PawnInstall::classify(Err(ERROR_FILE_NOT_FOUND), false),
+            PawnInstall::NotInstalled
+        );
+        assert_eq!(PawnInstall::classify(Ok(()), true), PawnInstall::Accessible);
+    }
+
+    #[test]
+    fn a_registered_but_stopped_driver_is_not_installed_again() {
+        assert_eq!(
+            PawnInstall::classify(Err(ERROR_FILE_NOT_FOUND), true),
+            PawnInstall::InstalledNeedsAdmin
+        );
+    }
+
+    #[test]
+    fn missing_rights_offer_a_relaunch_and_never_the_installer() {
+        let state = PawnErr::NeedAdmin.state();
+        assert_eq!(state.text, "Run as administrator for CPU sensors");
+        assert_eq!(state.action, SensorAction::RelaunchAdmin);
+        assert_eq!(
+            PawnErr::NoDriver.state().action,
+            SensorAction::InstallDriver
+        );
+    }
 
     #[test]
     fn module_download_stages_in_the_target_folder() {
